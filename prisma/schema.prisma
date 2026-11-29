@@ -1012,6 +1012,9 @@ model CbtAttempt {
   items             CbtAttemptQuestion[]
   events            CbtIntegrityEvent[]
 
+  // Partial unique indexes enforced via PostgreSQL SQL (prisma/migrations/ & scripts/apply_v3_sql_and_seed.js):
+  // - one_active_attempt: ("studentId") WHERE ("status" = 'ACTIVE')
+  // - one_official_exam_attempt: ("scheduledExamId", "studentId") WHERE ("scheduledExamId" IS NOT NULL AND "isRetakeCleared" = false)
   @@index([studentId, dayKey])
   @@index([scheduledExamId, studentId])
 }

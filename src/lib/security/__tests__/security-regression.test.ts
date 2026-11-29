@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   SAFE_USER_SELECT,
   stripSensitiveUserFields,
@@ -1931,7 +1933,40 @@ D) 14`,
     passed++;
   }
 
-  console.log(`✅ ALL ${passed}/35 SECURITY & FUNCTIONAL REGRESSION TEST SUITES PASSED.`);
+  // =========================================================================
+  // SUITE 36: Database Partial Unique Index Governance Contract
+  // =========================================================================
+  {
+    const rootDir = path.resolve(__dirname, "../../../..");
+    const seedScript = fs.readFileSync(
+      path.join(rootDir, "scripts", "apply_v3_sql_and_seed.js"),
+      "utf8"
+    );
+    const migrationSql = fs.readFileSync(
+      path.join(
+        rootDir,
+        "prisma",
+        "migrations",
+        "20261128_official_exam_attempt_index",
+        "migration.sql"
+      ),
+      "utf8"
+    );
+    const prismaSchema = fs.readFileSync(
+      path.join(rootDir, "prisma", "schema.prisma"),
+      "utf8"
+    );
+
+    assert.match(seedScript, /CREATE UNIQUE INDEX IF NOT EXISTS one_active_attempt/);
+    assert.match(seedScript, /CREATE UNIQUE INDEX IF NOT EXISTS one_official_exam_attempt/);
+    assert.match(migrationSql, /CREATE UNIQUE INDEX IF NOT EXISTS "one_active_attempt"/);
+    assert.match(migrationSql, /CREATE UNIQUE INDEX IF NOT EXISTS "one_official_exam_attempt"/);
+    assert.match(migrationSql, /"isRetakeCleared"\s*=\s*false/i);
+    assert.match(prismaSchema, /one_official_exam_attempt/);
+    passed++;
+  }
+
+  console.log(`✅ ALL ${passed}/36 SECURITY & FUNCTIONAL REGRESSION TEST SUITES PASSED.`);
 }
 
 runSecurityRegressionSuite().catch((err) => {

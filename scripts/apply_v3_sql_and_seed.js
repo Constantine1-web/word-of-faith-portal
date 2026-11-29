@@ -141,6 +141,11 @@ async function main() {
     WHERE "status" = 'ACTIVE';
   `);
   await prisma.$executeRawUnsafe(`
+    CREATE UNIQUE INDEX IF NOT EXISTS one_official_exam_attempt
+    ON "CbtAttempt" ("scheduledExamId", "studentId")
+    WHERE ("scheduledExamId" IS NOT NULL AND "isRetakeCleared" = false);
+  `);
+  await prisma.$executeRawUnsafe(`
     CREATE UNIQUE INDEX IF NOT EXISTS one_open_unlock
     ON "UnlockRequest" ("sheetId")
     WHERE "status" IN ('REQUESTED','APPROVED');
@@ -156,7 +161,7 @@ async function main() {
     WHERE "Status" <> 'VOID';
   `);
 
-  console.log("✔ PostgreSQL CHECK constraints (including payment_sod & unlock_sod), AuditLog trigger, and partial unique indexes installed.");
+  console.log("✔ PostgreSQL CHECK constraints (including payment_sod & unlock_sod), AuditLog trigger, and partial unique indexes (including one_official_exam_attempt) installed.");
 
   // 2. Ensure base Roles exist
   const baseRoles = [
