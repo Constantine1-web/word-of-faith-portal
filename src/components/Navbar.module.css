@@ -6,14 +6,46 @@
   top: 0;
   z-index: 1000;
   padding: max(1rem, var(--sat)) 0 1rem 0;
-  transition: background-color var(--transition-theme), border-color var(--transition-theme);
+  will-change: transform, opacity;
+  transition:
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.24s ease,
+    background-color var(--transition-theme),
+    border-color var(--transition-theme);
+}
+
+.navbarHidden {
+  transform: translateY(calc(-100% - 16px));
+  opacity: 0;
+  pointer-events: none;
 }
 
 .navbar::before {
-  content: none;
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: url('/images/navbar-doodle.jpg');
+  background-repeat: repeat;
+  background-size: 220px auto;
+  background-position: center center;
+  opacity: 0.18;
+  mix-blend-mode: multiply;
+  filter: contrast(1.25);
+  pointer-events: none;
+  z-index: 0;
+  transition: opacity var(--transition-theme), filter var(--transition-theme);
+}
+
+:global([data-theme='dark']) .navbar::before {
+  opacity: 0.22;
+  mix-blend-mode: screen;
+  filter: invert(1) contrast(1.25);
 }
 
 .navContainer {
+  position: relative;
+  z-index: 2;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -76,6 +108,7 @@
   top: 100%;
   left: 0;
   width: 100%;
+  z-index: 3;
   background-color: var(--nav-bg);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
@@ -161,5 +194,11 @@
   }
   .hamburgerBtn {
     padding: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .navbar {
+    transition: opacity 0.15s ease, background-color var(--transition-theme), border-color var(--transition-theme);
   }
 }
