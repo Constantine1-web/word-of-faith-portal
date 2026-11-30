@@ -28,6 +28,7 @@ import {
   hashSubjectExamRoomCode,
   verifySubjectExamRoomCode,
 } from "@/lib/exam-vault";
+import { recordIntegrationEvent } from "@/lib/outbox";
 import { getLagosDayKey, submitAttempt } from "@/app/actions/cbt";
 
 const EXAM_STAFF_ROLES = [
@@ -1378,7 +1379,7 @@ export async function getStudentScheduledExams() {
           student.HasPaidFees,
           activeTerm.TermID
         )
-      : student.HasPaidFees;
+      : false;
 
     const exams = await prisma.cbtScheduledExam.findMany({
       where: {
@@ -1792,6 +1793,24 @@ export async function startStrictExamAttempt(params: {
             studentId: student.StudentID,
             scheduledExamId: exam.id,
             examTitle: exam.title,
+            questionCount: chosenIds.length,
+            durationMinutes: exam.durationMinutes,
+          },
+        });
+
+        await recordIntegrationEvent(tx, {
+          eventType: "EXAM_ATTEMPT_STARTED",
+          aggregateType: "CbtAttempt",
+          aggregateId: created.id,
+          idempotencyKey: `EXAM_ATTEMPT_STARTED:${created.id}`,
+          actorUserId: actor.UserID,
+          processImmediatelyAsProcessed: true,
+          payloadJson: {
+            attemptId: created.id,
+            studentId: student.StudentID,
+            scheduledExamId: exam.id,
+            examTitle: exam.title,
+            subjectCode: exam.subjectCode,
             questionCount: chosenIds.length,
             durationMinutes: exam.durationMinutes,
           },

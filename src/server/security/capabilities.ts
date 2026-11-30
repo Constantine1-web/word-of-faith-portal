@@ -188,3 +188,63 @@ export function assertSeparationOfDuties(
         );
     }
 }
+
+export const ROLE_PERMISSION_MATRIX: Record<
+    string,
+    {
+        label: string;
+        capabilities: readonly Capability[];
+        scopeNotes: string;
+    }
+> = {
+    SUPER_ADMIN: {
+        label: "Super Admin (ICT / System Owner)",
+        capabilities: ALL_CAPABILITIES.filter((c) => c !== "UNLOCK_SHEETS"),
+        scopeNotes: "Full technical & user administration; academic sheet unlocks reserved for Principal.",
+    },
+    ADMIN: {
+        label: "School Administrator",
+        capabilities: ALL_CAPABILITIES,
+        scopeNotes: "Institutional oversight across structure, student affairs, finance, and governance.",
+    },
+    PRINCIPAL: {
+        label: "Principal",
+        capabilities: ALL_CAPABILITIES,
+        scopeNotes: "Final broadsheet publication sign-off, term freeze, score corrections, unlock approvals.",
+    },
+    BURSAR: {
+        label: "Bursar / Finance Officer",
+        capabilities: CAPABILITY_PRESETS.FINANCE,
+        scopeNotes: "Payment approvals/reversals, cash desk, waivers, fee schedules, scratch card issuance.",
+    },
+    EXAM_OFFICER: {
+        label: "Examination Officer / VP (Academics)",
+        capabilities: ["MANAGE_CBT"],
+        scopeNotes: "Single-tier exam packet approval, room code issuance, invigilator monitor, CBT gradebook sync.",
+    },
+    ADMISSIONS: {
+        label: "Admissions / Registry Officer",
+        capabilities: CAPABILITY_PRESETS.REGISTRY,
+        scopeNotes: "Admission application review, WOFS-STU enrollment, invitations, manual/duplicate queues.",
+    },
+    FORM_MASTER: {
+        label: "Class Teacher",
+        capabilities: [],
+        scopeNotes: "Assigned-class attendance, psychomotor/affective traits, broadsheet compilation & remarks.",
+    },
+    TEACHER: {
+        label: "Subject Teacher",
+        capabilities: [],
+        scopeNotes: "Assigned subject-class authoring, strict exam submission packets, and score entry/import.",
+    },
+    STUDENT: {
+        label: "Student",
+        capabilities: [],
+        scopeNotes: "Self-owned fees, scratch card terminal results, profile avatar, ID card, and CBT room access.",
+    },
+    PARENT: {
+        label: "Parent / Guardian",
+        capabilities: [],
+        scopeNotes: "Linked-ward fees, teller upload, attendance/results via ParentStudentLink IDOR guard.",
+    },
+};

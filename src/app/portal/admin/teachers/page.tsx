@@ -1,6 +1,7 @@
 import prisma from "@/lib/db";
 import { redirect } from "next/navigation";
 import { requireCapability } from "@/lib/authz";
+import { getStaffInvitationsList } from "@/app/actions/admin";
 import TeachersClient from "./TeachersClient";
 
 export default async function AdminTeachersPage() {
@@ -47,6 +48,9 @@ export default async function AdminTeachersPage() {
     orderBy: { SubjectName: "asc" },
   });
 
+  const invitesRes = await getStaffInvitationsList();
+  const initialInvites = invitesRes.success ? invitesRes.invites : [];
+
   return (
     <div>
       <div
@@ -72,7 +76,13 @@ export default async function AdminTeachersPage() {
         </div>
       </div>
 
-      <TeachersClient initialTeachers={teachers} classes={classes} subjects={subjects} activeTerm={activeTerm} />
+      <TeachersClient
+        initialTeachers={teachers}
+        classes={classes}
+        subjects={subjects}
+        activeTerm={activeTerm}
+        initialInvites={initialInvites}
+      />
     </div>
   );
 }

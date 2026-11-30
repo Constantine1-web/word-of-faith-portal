@@ -160,6 +160,22 @@ async function main() {
     ON "Invoice" ("StudentID", "TermID")
     WHERE "Status" <> 'VOID';
   `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "Invoice" DROP CONSTRAINT IF EXISTS "Invoice_StudentID_fkey";
+  `).catch(() => null);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "Invoice"
+    ADD CONSTRAINT "Invoice_StudentID_fkey"
+    FOREIGN KEY ("StudentID") REFERENCES "Student"("StudentID") ON DELETE RESTRICT ON UPDATE CASCADE;
+  `).catch(() => null);
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS "Payment_Record_Status_PaymentDate_idx"
+    ON "Payment_Record" ("Status", "PaymentDate");
+  `).catch(() => null);
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS "Scratch_Card_UsedBy_TermID_idx"
+    ON "Scratch_Card" ("UsedBy", "TermID");
+  `).catch(() => null);
 
   console.log("✔ PostgreSQL CHECK constraints (including payment_sod & unlock_sod), AuditLog trigger, and partial unique indexes (including one_official_exam_attempt) installed.");
 

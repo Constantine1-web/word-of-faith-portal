@@ -45,6 +45,16 @@ export default function PayFeesPage() {
   const [onlineLoading, setOnlineLoading] = useState(false);
   const [onlineError, setOnlineError] = useState("");
 
+  // Payer attribution (Phase 3.1)
+  const [payerName, setPayerName] = useState("");
+  const [payerRelationship, setPayerRelationship] = useState<
+    "Mother" | "Father" | "Guardian" | "Student"
+  >("Mother");
+  const [payerPhone, setPayerPhone] = useState("");
+  const [paymentPurpose, setPaymentPurpose] = useState<
+    "Term Tuition & Levies" | "Installment Part-Payment" | "Other Authorized Fee"
+  >("Term Tuition & Levies");
+
   // Bank teller upload state
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [bankName, setBankName] = useState("");
@@ -176,6 +186,10 @@ export default function PayFeesPage() {
 
   const handleOnlinePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!payerName.trim()) {
+      setOnlineError("Please enter the name of the person making this payment (Paid By).");
+      return;
+    }
     setOnlineLoading(true);
     setOnlineError("");
 
@@ -185,6 +199,10 @@ export default function PayFeesPage() {
       termId: feeOrder?.term?.TermID || 1,
       trackingId: feeOrder?.trackingId,
       targetStudentId: selectedStudentId,
+      payerName: payerName.trim(),
+      payerRelationship,
+      payerPhone: payerPhone.trim(),
+      paymentPurpose,
     });
 
     if (res.error) {
@@ -197,6 +215,10 @@ export default function PayFeesPage() {
 
   const handleTellerUpload = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!payerName.trim()) {
+      setTellerError("Please enter the Payer's Full Name (Paid By) before submitting.");
+      return;
+    }
     if (!receiptFile) {
       setTellerError("Please choose a receipt file to upload.");
       return;
@@ -213,6 +235,10 @@ export default function PayFeesPage() {
     formData.append("tellerNumber", tellerNumber);
     formData.append("paymentDate", paymentDate);
     formData.append("amount", String(chosenPrincipalNaira));
+    formData.append("payerName", payerName.trim());
+    formData.append("payerRelationship", payerRelationship);
+    formData.append("payerPhone", payerPhone.trim());
+    formData.append("paymentPurpose", paymentPurpose);
     if (selectedStudentId) {
       formData.append("studentId", String(selectedStudentId));
     }
@@ -461,6 +487,101 @@ export default function PayFeesPage() {
           </div>
         </div>
       )}
+
+      {/* Paid By & Payment Purpose Attribution (Phase 3.1) */}
+      <div
+        style={{
+          background: "var(--bg-card)",
+          border: "1px solid var(--border-primary)",
+          borderRadius: "var(--radius-md)",
+          padding: "1rem 1.25rem",
+          marginBottom: "1.5rem",
+        }}
+      >
+        <div
+          style={{
+            fontSize: "0.86rem",
+            fontWeight: 700,
+            color: "var(--text-heading)",
+            marginBottom: "0.75rem",
+          }}
+        >
+          Paid By &amp; Payment Purpose (Required for Bursary Audit)
+        </div>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
+            gap: "0.85rem",
+          }}
+        >
+          <div>
+            <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 600, marginBottom: "0.25rem" }}>
+              Payer Full Name (Paid By) *
+            </label>
+            <input
+              type="text"
+              className="form-input"
+              placeholder="e.g. Mrs. Grace Okafor"
+              value={payerName}
+              onChange={(e) => setPayerName(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 600, marginBottom: "0.25rem" }}>
+              Relationship to Student *
+            </label>
+            <select
+              className="form-input"
+              value={payerRelationship}
+              onChange={(e) =>
+                setPayerRelationship(
+                  e.target.value as "Mother" | "Father" | "Guardian" | "Student"
+                )
+              }
+            >
+              <option value="Mother">Mother</option>
+              <option value="Father">Father</option>
+              <option value="Guardian">Guardian</option>
+              <option value="Student">Student</option>
+            </select>
+          </div>
+          <div>
+            <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 600, marginBottom: "0.25rem" }}>
+              Payer Phone Number
+            </label>
+            <input
+              type="tel"
+              className="form-input"
+              placeholder="e.g. 0803 000 0000"
+              value={payerPhone}
+              onChange={(e) => setPayerPhone(e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 600, marginBottom: "0.25rem" }}>
+              Payment Purpose *
+            </label>
+            <select
+              className="form-input"
+              value={paymentPurpose}
+              onChange={(e) =>
+                setPaymentPurpose(
+                  e.target.value as
+                    | "Term Tuition & Levies"
+                    | "Installment Part-Payment"
+                    | "Other Authorized Fee"
+                )
+              }
+            >
+              <option value="Term Tuition & Levies">Term Tuition &amp; Levies</option>
+              <option value="Installment Part-Payment">Installment Part-Payment</option>
+              <option value="Other Authorized Fee">Other Authorized Fee</option>
+            </select>
+          </div>
+        </div>
+      </div>
 
       {/* Channel Tabs */}
       <div style={{ display: "flex", gap: "0.5rem", marginBottom: "1.5rem" }}>

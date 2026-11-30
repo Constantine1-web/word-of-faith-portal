@@ -1,12 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   createUserAccount,
   toggleUserStatus,
   adminResetPassword,
   updateAdminCapabilities,
+  getMyTotpSecurityStatus,
+  initiateUserTotpEnrollment,
+  confirmUserTotpEnrollment,
+  regenerateMyTotpRecoveryCodes,
+  disableMyTotpWithStepUp,
 } from "@/app/actions/admin";
+import { generateQrSvgMarkup } from "@/lib/qr";
 import {
   ALL_CAPABILITIES,
   CAPABILITY_METADATA,
@@ -48,6 +54,132 @@ export default function UsersClient({ initialUsers, roles }: { initialUsers: any
   const [capTargetUser, setCapTargetUser] = useState<any>(null);
   const [selectedCaps, setSelectedCaps] = useState<Capability[]>([]);
   const [capReason, setCapReason] = useState("");
+
+  // Self-Service Staff 2FA Security Modal (Phase 6.1)
+  const [showMy2faModal, setShowMy2faModal] = useState(false);
+  const [totpStatus, setTotpStatus] = useState<{
+    loaded: boolean;
+    email?: string;
+    totpEnabled?: boolean;
+    hasPendingEnrollment?: boolean;
+    remainingRecoveryCodes?: number;
+  }>({ loaded: false });
+  const [enrollData, setEnrollData] = useState<{
+    secret: string;
+    otpAuthUri: string;
+    recoveryCodes?: string[];
+  } | null>(null);
+  const [totpInputCode, setTotpInputCode] = useState("");
+  const [backupCodes, setBackupCodes] = useState<string[]>([]);
+  const [totpBusy, setTotpBusy] = useState(false);
+  const [totpFeedback, setTotpFeedback] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const st = await getMyTotpSecurityStatus();
+      if (mounted && st.success) {
+        setTotpStatus({
+          loaded: true,
+          email: st.email,
+          totpEnabled: st.totpEnabled,
+          hasPendingEnrollment: st.hasPendingEnrollment,
+          remainingRecoveryCodes: st.remainingRecoveryCodes,
+        });
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const refreshMy2faStatus = async () => {
+    const st = await getMyTotpSecurityStatus();
+    if (st.success) {
+      setTotpStatus({
+        loaded: true,
+        email: st.email,
+        totpEnabled: st.totpEnabled,
+        hasPendingEnrollment: st.hasPendingEnrollment,
+        remainingRecoveryCodes: st.remainingRecoveryCodes,
+      });
+    }
+  };
+
+  const handleStart2faEnrollment = async () => {
+    setTotpBusy(true);
+    setTotpFeedback("");
+    const res = await initiateUserTotpEnrollment();
+    if (res.success && res.secret && res.otpAuthUri) {
+      setEnrollData({
+        secret: res.secret,
+        otpAuthUri: res.otpAuthUri,
+        recoveryCodes: res.recoveryCodes || [],
+      });
+      setBackupCodes([]);
+      await refreshMy2faStatus();
+    } else {
+      setTotpFeedback(res.error || "Failed to initiate 2FA enrollment.");
+    }
+    setTotpBusy(false);
+  };
+
+  const handleConfirm2faEnrollment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTotpBusy(true);
+    setTotpFeedback("");
+    const pendingRecovery = enrollData?.recoveryCodes || [];
+    const res = await confirmUserTotpEnrollment(totpInputCode);
+    if (res.success) {
+      setEnrollData(null);
+      setTotpInputCode("");
+      setBackupCodes(pendingRecovery);
+      await refreshMy2faStatus();
+      setSuccess("2FA Authenticator enabled! Store your recovery codes safely.");
+    } else {
+      setTotpFeedback(res.error || "Invalid 6-digit code.");
+    }
+    setTotpBusy(false);
+  };
+
+  const handleRegenerateRecovery = async () => {
+    if (!totpInputCode.trim()) {
+      setTotpFeedback("Enter your current 6-digit Authenticator code to regenerate recovery codes.");
+      return;
+    }
+    setTotpBusy(true);
+    setTotpFeedback("");
+    const res = await regenerateMyTotpRecoveryCodes(totpInputCode);
+    if (res.success && res.recoveryCodes) {
+      setBackupCodes(res.recoveryCodes);
+      setTotpInputCode("");
+      await refreshMy2faStatus();
+      setTotpFeedback("Generated 8 fresh single-use recovery codes (old codes invalidated).");
+    } else {
+      setTotpFeedback(res.error || "Failed to regenerate recovery codes.");
+    }
+    setTotpBusy(false);
+  };
+
+  const handleDisable2fa = async () => {
+    if (!totpInputCode.trim()) {
+      setTotpFeedback("Enter a valid 6-digit Authenticator or recovery code to disable 2FA.");
+      return;
+    }
+    setTotpBusy(true);
+    setTotpFeedback("");
+    const res = await disableMyTotpWithStepUp(totpInputCode);
+    if (res.success) {
+      setTotpInputCode("");
+      setBackupCodes([]);
+      setEnrollData(null);
+      await refreshMy2faStatus();
+      setSuccess("2FA Authenticator disabled on your account.");
+    } else {
+      setTotpFeedback(res.error || "Failed to disable 2FA.");
+    }
+    setTotpBusy(false);
+  };
 
   const filteredUsers = users.filter((u) => {
     const matchesSearch =
@@ -283,13 +415,34 @@ export default function UsersClient({ initialUsers, roles }: { initialUsers: any
           </select>
         </div>
 
-        <button
-          onClick={() => setShowCreateModal(true)}
-          className="btn btn-primary"
-          style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
-        >
-          <FiUserPlus /> Provision New User
-        </button>
+        <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "center" }}>
+          <button
+            type="button"
+            onClick={() => {
+              setTotpFeedback("");
+              setShowMy2faModal(true);
+              refreshMy2faStatus();
+            }}
+            className="btn btn-outline"
+            style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}
+          >
+            <FiShield /> My 2FA Security (
+            {totpStatus.totpEnabled
+              ? "Enabled"
+              : totpStatus.hasPendingEnrollment
+                ? "Enrollment Pending"
+                : "Not Enrolled"}
+            )
+          </button>
+
+          <button
+            onClick={() => setShowCreateModal(true)}
+            className="btn btn-primary"
+            style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+          >
+            <FiUserPlus /> Provision New User
+          </button>
+        </div>
       </div>
 
       {/* Users Table */}
@@ -405,33 +558,50 @@ export default function UsersClient({ initialUsers, roles }: { initialUsers: any
                       )}
                     </td>
                     <td data-label="Status" style={{ padding: "1rem", textAlign: "center" }}>
-                      {user.IsActive ? (
-                        <span
-                          style={{
-                            color: "var(--status-success-text)",
-                            fontSize: "0.85rem",
-                            fontWeight: "bold",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "0.25rem",
-                          }}
-                        >
-                          <FiUserCheck /> Active
-                        </span>
-                      ) : (
-                        <span
-                          style={{
-                            color: "var(--status-error-text)",
-                            fontSize: "0.85rem",
-                            fontWeight: "bold",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "0.25rem",
-                          }}
-                        >
-                          <FiUserX /> Deactivated
-                        </span>
-                      )}
+                      <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "center", gap: "0.25rem" }}>
+                        {user.IsActive ? (
+                          <span
+                            style={{
+                              color: "var(--status-success-text)",
+                              fontSize: "0.85rem",
+                              fontWeight: "bold",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "0.25rem",
+                            }}
+                          >
+                            <FiUserCheck /> Active
+                          </span>
+                        ) : (
+                          <span
+                            style={{
+                              color: "var(--status-error-text)",
+                              fontSize: "0.85rem",
+                              fontWeight: "bold",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "0.25rem",
+                            }}
+                          >
+                            <FiUserX /> Deactivated
+                          </span>
+                        )}
+                        {user.TotpEnabled && (
+                          <span
+                            style={{
+                              background: "var(--status-info-bg)",
+                              color: "var(--status-info-text)",
+                              border: "1px solid var(--status-info-border)",
+                              padding: "0.1rem 0.45rem",
+                              borderRadius: "999px",
+                              fontSize: "0.7rem",
+                              fontWeight: 700,
+                            }}
+                          >
+                            2FA On
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td data-label="Actions" style={{ padding: "1rem", textAlign: "right" }}>
                       <div style={{ display: "inline-flex", gap: "0.5rem", flexWrap: "wrap", justifyContent: "flex-end" }}>
@@ -727,6 +897,149 @@ export default function UsersClient({ initialUsers, roles }: { initialUsers: any
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Self-Service My 2FA Security Modal (Phase 6.1) */}
+      {showMy2faModal && (
+        <div className="portal-modal-overlay">
+          <div
+            className="modal-content portal-modal-card"
+            style={{ padding: "1.75rem", maxWidth: "560px", maxHeight: "90vh", overflowY: "auto" }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", borderBottom: "1px solid var(--border-primary)", paddingBottom: "0.75rem" }}>
+              <h3 style={{ margin: 0, color: "var(--text-heading)", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                <FiShield /> My 2FA Authenticator Security
+              </h3>
+              <button
+                type="button"
+                className="btn btn-outline"
+                style={{ padding: "0.3rem 0.65rem", fontSize: "0.8rem" }}
+                onClick={() => setShowMy2faModal(false)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-primary)", borderRadius: "var(--radius-md)", padding: "0.9rem 1rem", marginBottom: "1rem", fontSize: "0.86rem" }}>
+              <div><strong>Account:</strong> {totpStatus.email || "Current Staff Session"}</div>
+              <div style={{ marginTop: "0.25rem" }}>
+                <strong>Status:</strong>{" "}
+                <span style={{ fontWeight: 700, color: totpStatus.totpEnabled ? "var(--status-success-text)" : "var(--status-warning-text)" }}>
+                  {totpStatus.totpEnabled
+                    ? `Enabled (${totpStatus.remainingRecoveryCodes ?? 0} recovery code(s) remaining)`
+                    : totpStatus.hasPendingEnrollment
+                      ? "Enrollment Pending (Verify Authenticator Code)"
+                      : "Not Enrolled"}
+                </span>
+              </div>
+            </div>
+
+            {totpFeedback && (
+              <div style={{ background: "var(--status-info-bg)", color: "var(--status-info-text)", border: "1px solid var(--status-info-border)", padding: "0.7rem 0.9rem", borderRadius: "var(--radius-sm)", marginBottom: "1rem", fontSize: "0.85rem", fontWeight: 600 }}>
+                {totpFeedback}
+              </div>
+            )}
+
+            {backupCodes.length > 0 && (
+              <div style={{ background: "var(--status-warning-bg)", border: "1px solid var(--status-warning-border)", borderRadius: "var(--radius-md)", padding: "1rem", marginBottom: "1rem" }}>
+                <div style={{ fontWeight: 700, color: "var(--status-warning-text)", marginBottom: "0.45rem" }}>
+                  One-Time Recovery Backup Codes (Save These Now)
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "0.35rem", fontFamily: "monospace", fontSize: "0.85rem" }}>
+                  {backupCodes.map((c, idx) => (
+                    <div key={idx} style={{ background: "#fff", color: "#0f172a", padding: "0.3rem 0.5rem", borderRadius: "4px", textAlign: "center" }}>
+                      {c}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!totpStatus.totpEnabled ? (
+              <div style={{ display: "grid", gap: "1rem" }}>
+                {!enrollData ? (
+                  <button
+                    type="button"
+                    disabled={totpBusy}
+                    onClick={handleStart2faEnrollment}
+                    className="btn btn-primary"
+                  >
+                    {totpBusy ? "Generating Secret..." : "Start 2FA Authenticator Setup"}
+                  </button>
+                ) : (
+                  <form onSubmit={handleConfirm2faEnrollment} style={{ display: "grid", gap: "0.9rem" }}>
+                    {(() => {
+                      const qr = generateQrSvgMarkup(enrollData.otpAuthUri, { quietZone: 2 });
+                      return (
+                        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.5rem", padding: "0.9rem", background: "#fff", borderRadius: "var(--radius-md)", border: "1px solid var(--border-primary)" }}>
+                          <svg
+                            width="160"
+                            height="160"
+                            viewBox={`0 0 ${qr.viewBoxSize} ${qr.viewBoxSize}`}
+                            role="img"
+                            aria-label="2FA Authenticator QR Code"
+                          >
+                            <rect width={qr.viewBoxSize} height={qr.viewBoxSize} fill={qr.bgColor} />
+                            <path d={qr.pathD} fill={qr.fgColor} />
+                          </svg>
+                          <div style={{ fontSize: "0.75rem", color: "#334155", fontFamily: "monospace", wordBreak: "break-all", textAlign: "center" }}>
+                            Secret Key: {enrollData.secret}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    <div>
+                      <label className="form-label">Enter 6-digit code from Authenticator app *</label>
+                      <input
+                        className="form-input"
+                        placeholder="123456"
+                        value={totpInputCode}
+                        onChange={(e) => setTotpInputCode(e.target.value)}
+                        maxLength={8}
+                        required
+                      />
+                    </div>
+                    <button type="submit" disabled={totpBusy} className="btn btn-primary">
+                      {totpBusy ? "Verifying..." : "Confirm & Enable 2FA"}
+                    </button>
+                  </form>
+                )}
+              </div>
+            ) : (
+              <div style={{ display: "grid", gap: "0.9rem" }}>
+                <div>
+                  <label className="form-label">Current 6-digit Authenticator Code (or Recovery Code)</label>
+                  <input
+                    className="form-input"
+                    placeholder="Enter 6-digit code to regenerate codes or disable 2FA"
+                    value={totpInputCode}
+                    onChange={(e) => setTotpInputCode(e.target.value)}
+                    maxLength={14}
+                  />
+                </div>
+                <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    disabled={totpBusy}
+                    onClick={handleRegenerateRecovery}
+                    className="btn btn-outline"
+                  >
+                    Regenerate Recovery Codes
+                  </button>
+                  <button
+                    type="button"
+                    disabled={totpBusy}
+                    onClick={handleDisable2fa}
+                    className="btn"
+                    style={{ background: "var(--status-error-bg)", color: "var(--status-error-text)", border: "1px solid var(--status-error-border)" }}
+                  >
+                    Disable 2FA
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

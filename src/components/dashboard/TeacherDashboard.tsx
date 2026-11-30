@@ -31,7 +31,7 @@ import {
   deleteCustomCbtQuestion,
 } from "@/app/actions/elearning";
 import { SUBJECTS, EXAM_TYPES } from "@/lib/cbt-constants";
-import { calculateGrade } from "@/lib/grading";
+import { calculateGrade, resolveGradeBandsForLevel } from "@/lib/grading";
 import Link from "next/link";
 import ClassListSyncModal from "@/components/portal/ClassListSyncModal";
 import ExamBankAndSchedulerStudio, {
@@ -1536,7 +1536,10 @@ export default function TeacherDashboard({
                             ? Math.min(100, Number((caVal + (finalExamVal ?? 0)).toFixed(1)))
                             : null;
                           const gradeInfo = isComplete && totalVal !== null
-                            ? calculateGrade(totalVal)
+                            ? calculateGrade(
+                                totalVal,
+                                resolveGradeBandsForLevel(selectedAllocation?.Class?.Level)
+                              )
                             : {
                                 grade: !outcome.valid ? "ERR" : "INC",
                                 remark: !outcome.valid
@@ -1701,7 +1704,10 @@ export default function TeacherDashboard({
 
                         const examVal = parseFloat(scoreInputs[student.StudentID]?.exam || "0") || 0;
                         const totalVal = Math.min(100, caVal + examVal);
-                        const { grade, remark } = calculateGrade(totalVal);
+                        const { grade, remark } = calculateGrade(
+                          totalVal,
+                          resolveGradeBandsForLevel(selectedAllocation?.Class?.Level)
+                        );
 
                         return (
                           <tr key={student.StudentID} style={{ borderBottom: "1px solid var(--color-gray-200)" }}>

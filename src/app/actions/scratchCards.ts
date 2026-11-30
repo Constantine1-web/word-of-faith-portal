@@ -11,7 +11,7 @@ import {
   checkStudentFeeClearance,
   writeAuditLog,
 } from "@/lib/authz";
-import { SAFE_USER_SELECT, rateLimit } from "@/lib/security";
+import { SAFE_USER_SELECT, rateLimit, requireStepUpIfTotpEnabled } from "@/lib/security";
 
 function resolveScratchCardPepper(): string {
   const configured = process.env.SCRATCH_CARD_PEPPER?.trim() || process.env.NEXTAUTH_SECRET?.trim();
@@ -107,6 +107,7 @@ export async function createBatchScratchCards(data: {
 }) {
   try {
     const actor = await requireCardManager();
+    await requireStepUpIfTotpEnabled(actor.UserID, "create batch of scratch cards");
 
     const qty = Math.min(Math.max(1, data.quantity || 20), 500);
     const maxUsage = data.maxUsage || 5;
@@ -252,6 +253,7 @@ export async function unlockScratchCard(cardId: number, reason: string) {
 export async function revokeScratchCard(cardId: number, reason: string) {
   try {
     const actor = await requireCardManager();
+    await requireStepUpIfTotpEnabled(actor.UserID, "revoke scratch card");
     const cleanReason = (reason || "").trim();
     if (cleanReason.length < 3) {
       return { success: false, error: "Please provide a brief reason for revoking this card." };
@@ -670,8 +672,39 @@ export async function verifyScratchCard(
           formMasterRemark?: string;
           principalRemark?: string;
           publishedAt?: string;
+          subjectRows?: Array<{
+            ResultID: number;
+            SubjectID: number;
+            Subject: { SubjectID: number; SubjectName: string } | null;
+            CAScore: number;
+            ExamScore: number;
+            ExamCbtTenths?: number | null;
+            ExamTheoryTenths?: number | null;
+            ExamMode?: string | null;
+            ExamResultStatus?: string | null;
+            TotalScore: number;
+            Grade: string;
+            Remark: string | null;
+            Status?: string;
+          }>;
         }
       | null;
+
+    const snapshotIntegrityValid = Boolean(
+      reportCardSnapshot?.dataJson &&
+        reportCardSnapshot?.dataSha256 &&
+        crypto
+          .createHash("sha256")
+          .update(JSON.stringify(reportCardSnapshot.dataJson))
+          .digest("hex") === reportCardSnapshot.dataSha256
+    );
+
+    const officialResults =
+      snapshotIntegrityValid &&
+      Array.isArray(snapshotJson?.subjectRows) &&
+      snapshotJson.subjectRows.length > 0
+        ? snapshotJson.subjectRows
+        : results;
 
     const mergedFormMasterReport = formMasterReport
       ? {
@@ -704,17 +737,24 @@ export async function verifyScratchCard(
         termId,
         usageAfter: card.UsageCount + incrementBy,
         accessExpiresAt: thirtyDaysFromNow,
+        servedFromImmutableSnapshot:
+          snapshotIntegrityValid && Array.isArray(snapshotJson?.subjectRows),
       },
     });
 
     return {
       success: true,
       data: {
-        results,
+        results: officialResults,
         term,
         student,
         formMasterReport: mergedFormMasterReport,
-        reportCardSnapshot: snapshotJson,
+        reportCardSnapshot: snapshotJson
+          ? {
+              ...snapshotJson,
+              integrityVerified: snapshotIntegrityValid,
+            }
+          : null,
         attendanceSummary: {
           presentDays,
           totalRecordedDays: attendances.length,

@@ -653,6 +653,8 @@ model Scratch_Card {
   IssuedAt            DateTime?
   IssuedBy            Int?
   CreatedAt           DateTime       @default(now())
+
+  @@index([UsedBy, TermID])
 }
 
 model ScratchCardBatch {
@@ -665,14 +667,24 @@ model ScratchCardBatch {
 }
 
 model StaffInvite {
-  id          String    @id @default(cuid())
-  email       String
-  role        RoleName
-  tokenHash   String    @unique
-  invitedById Int
-  expiresAt   DateTime
-  usedAt      DateTime?
-  createdAt   DateTime  @default(now())
+  id                     String    @id @default(cuid())
+  email                  String
+  fullName               String?
+  role                   RoleName
+  capabilitiesJson       Json?
+  formMasterClassId      Int?
+  subjectAllocationsJson Json?
+  tokenHash              String    @unique
+  maskedCode             String?
+  invitedById            Int
+  expiresAt              DateTime
+  usedAt                 DateTime?
+  revokedAt              DateTime?
+  revokedById            Int?
+  revokeReason           String?
+  createdAt              DateTime  @default(now())
+
+  @@index([email, usedAt])
 }
 
 // Single-use registration invitation bound to exactly one Student record.
@@ -803,7 +815,7 @@ model Invoice {
   CreatedAt              DateTime @default(now())
   UpdatedAt              DateTime @default(now()) @updatedAt
 
-  Student       Student            @relation(fields: [StudentID], references: [StudentID], onDelete: Cascade)
+  Student       Student            @relation(fields: [StudentID], references: [StudentID], onDelete: Restrict)
   Term          Academic_Term      @relation(fields: [TermID], references: [TermID])
   Payments      Payment_Record[]
   LineItems     InvoiceLineItem[]
@@ -853,12 +865,17 @@ model Payment_Record {
   ReviewedAt        DateTime?
   PaymentDate       DateTime      @default(now())
   Description       String // e.g., "School Fees", "Uniforms"
+  payerName         String?
+  payerRelationship String? // Mother | Father | Guardian | Student
+  payerPhone        String?
+  paymentPurpose    String? // Term Tuition & Levies | Installment Part-Payment | Other Authorized Fee
 
   LedgerEntries AllocationLedger[]
 
   @@index([StudentID])
   @@index([TermID])
   @@index([InvoiceID])
+  @@index([Status, PaymentDate])
 }
 
 model AllocationLedger {
@@ -1292,4 +1309,77 @@ model ContactInquiry {
   updatedAt     DateTime @default(now()) @updatedAt
 
   @@index([status, createdAt])
+}
+
+// =========================================================================
+// PHASE 1 ECOSYSTEM FOUNDATION: TRANSACTIONAL OUTBOX, NOTIFICATIONS & JOBS
+// =========================================================================
+
+enum OutboxStatus {
+  PENDING
+  PROCESSED
+  FAILED
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  SUPPRESSED_DUPLICATE
+}
+
+model IntegrationEvent {
+  id             String       @id @default(cuid())
+  eventType      String // ADMISSION_APPROVED | STUDENT_IDENTITY_CREATED | GUARDIAN_VERIFICATION_COMPLETED | STAFF_INVITE_ISSUED | STAFF_INVITE_REDEEMED | FEE_TRANSACTION_SUBMITTED | PAYMENT_APPROVED | PAYMENT_REJECTED | FEE_CLEARANCE_UPDATED | EXAM_ELIGIBILITY_CHANGED | EXAM_ATTEMPT_STARTED | EXAM_ATTEMPT_COMPLETED | THEORY_SCORES_SUBMITTED | BROADSHEET_APPROVED | RESULTS_PUBLISHED | REPORT_CARD_GENERATED
+  aggregateType  String
+  aggregateId    String
+  idempotencyKey String       @unique
+  payloadJson    Json
+  actorUserId    Int?
+  status         OutboxStatus @default(PENDING)
+  attemptCount   Int          @default(0)
+  lastError      String?
+  nextRetryAt    DateTime?    @default(now())
+  processedAt    DateTime?
+  createdAt      DateTime     @default(now())
+
+  @@index([status, nextRetryAt])
+  @@index([eventType, createdAt])
+  @@index([aggregateType, aggregateId])
+}
+
+model NotificationDelivery {
+  id            String             @id @default(cuid())
+  eventId       String?
+  channel       String             @default("EMAIL") // EMAIL | SMS | WHATSAPP
+  templateKey   String
+  recipient     String
+  subject       String?
+  payloadJson   Json
+  dedupeKey     String             @unique
+  status        NotificationStatus @default(PENDING)
+  attemptCount  Int                @default(0)
+  maxAttempts   Int                @default(4)
+  providerMsgId String?
+  lastError     String?
+  nextRetryAt   DateTime?          @default(now())
+  sentAt        DateTime?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@index([status, nextRetryAt])
+  @@index([recipient, createdAt])
+}
+
+model SystemJobRun {
+  id            String    @id @default(cuid())
+  jobName       String // "cbt-reaper" | "outbox-drain"
+  triggerSource String    @default("CRON") // CRON | ADMIN_MANUAL
+  status        String // RUNNING | SUCCEEDED | FAILED
+  metricsJson   Json?
+  errorMessage  String?
+  startedAt     DateTime  @default(now())
+  completedAt   DateTime?
+
+  @@index([jobName, startedAt])
 }

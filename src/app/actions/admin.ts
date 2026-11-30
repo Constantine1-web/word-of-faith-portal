@@ -1057,7 +1057,7 @@ export async function enrollApplicantToStudent(data: {
   parentContact: string;
   parentEmail?: string;
 }) {
-  await requireCapability("MANAGE_STUDENTS");
+  const actor = await requireCapability("MANAGE_STUDENTS");
 
   try {
     const app = await prisma.admission_Application.findUnique({
@@ -1085,8 +1085,19 @@ export async function enrollApplicantToStudent(data: {
     const plainClaimCode = secrets.plainCode;
     const claimCodeHash = secrets.codeHash;
     const claimExpiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000); // 14 days
+    const cleanEmail = (data.parentEmail || app.parentEmail || "").trim().toLowerCase() || null;
+    const cleanPhone = (data.parentContact || app.parentPhone || "").trim();
 
     const { student, admissionNo } = await prisma.$transaction(async (tx) => {
+      // Optimistic atomic guard prevents duplicate enrollment under concurrent approvals/retries
+      const lockedApp = await tx.admission_Application.updateMany({
+        where: { id: data.applicationId, status: { not: "Approved" } },
+        data: { status: "Approved" },
+      });
+      if (lockedApp.count === 0) {
+        throw new Error("This application has already been approved and enrolled.");
+      }
+
       const resolvedId =
         data.admissionNo?.trim() || (await generateNextWofsStudentId(tx));
 
@@ -1102,9 +1113,9 @@ export async function enrollApplicantToStudent(data: {
           ClassID: data.classId,
           DateOfBirth: app.dateOfBirth,
           ParentName: app.parentName,
-          ParentContact: data.parentContact || app.parentPhone,
-          ParentEmail: data.parentEmail || app.parentEmail,
-          GuardianVerified: true,
+          ParentContact: cleanPhone,
+          ParentEmail: cleanEmail,
+          GuardianVerified: Boolean(cleanEmail || cleanPhone),
           RegistrationStatus: "INVITED",
           EnrolmentStatus: "ACTIVE",
           PreferredName: `${app.childFirstName} ${app.childLastName}`,
@@ -1116,22 +1127,124 @@ export async function enrollApplicantToStudent(data: {
               maskedCode: secrets.maskedCode,
               status: "ACTIVE",
               channel: "EMAIL",
+              createdById: actor.UserID,
               expiresAt: claimExpiresAt,
             },
           },
         },
       });
 
-      return { student: createdStudent, admissionNo: resolvedId };
-    });
+      await tx.admission_Application.update({
+        where: { id: data.applicationId },
+        data: { enrolledStudentId: createdStudent.StudentID },
+      });
 
-    // Update application status
-    await prisma.admission_Application.update({
-      where: { id: data.applicationId },
-      data: {
-        status: "Approved",
-        enrolledStudentId: student.StudentID,
-      },
+      const activeTerm = await tx.academic_Term.findFirst({
+        where: { IsActive: true },
+        orderBy: { TermID: "desc" },
+      });
+
+      if (activeTerm) {
+        await tx.enrollment.upsert({
+          where: {
+            StudentID_ClassID_TermID: {
+              StudentID: createdStudent.StudentID,
+              ClassID: data.classId,
+              TermID: activeTerm.TermID,
+            },
+          },
+          update: {
+            Status: "ACTIVE",
+          },
+          create: {
+            StudentID: createdStudent.StudentID,
+            ClassID: data.classId,
+            TermID: activeTerm.TermID,
+            Status: "ACTIVE",
+          },
+        });
+
+        const { ensureStudentTermInvoice } = await import("@/lib/payment-ledger");
+        await ensureStudentTermInvoice(tx, {
+          studentId: createdStudent.StudentID,
+          termId: activeTerm.TermID,
+          termLabel: `${activeTerm.SessionName} (${activeTerm.TermName})`,
+          className: selectedClass.ClassName,
+          level: selectedClass.Level,
+        });
+      }
+
+      // Link to existing Parent account automatically if guardian email matches
+      if (cleanEmail) {
+        const parentUser = await tx.user.findFirst({
+          where: { Email: { equals: cleanEmail, mode: "insensitive" } },
+          include: { ParentProfile: true },
+        });
+        if (parentUser?.ParentProfile) {
+          await tx.parentStudentLink.upsert({
+            where: {
+              ParentID_StudentID: {
+                ParentID: parentUser.ParentProfile.id,
+                StudentID: createdStudent.StudentID,
+              },
+            },
+            update: {},
+            create: {
+              ParentID: parentUser.ParentProfile.id,
+              StudentID: createdStudent.StudentID,
+              Relationship: "GUARDIAN",
+              IsEmergencyContact: true,
+            },
+          });
+        }
+      }
+
+      await writeAuditLog({
+        tx,
+        actorId: actor.UserID,
+        action: "ADMISSION_APPLICATION_APPROVED",
+        entity: "Admission_Application",
+        entityId: data.applicationId,
+        newValue: {
+          studentId: createdStudent.StudentID,
+          admissionNo: resolvedId,
+          classId: data.classId,
+          className: selectedClass.ClassName,
+          activeTermId: activeTerm?.TermID || null,
+        },
+      });
+
+      const { recordIntegrationEvent } = await import("@/lib/outbox");
+      await recordIntegrationEvent(tx, {
+        eventType: "ADMISSION_APPROVED",
+        aggregateType: "Admission_Application",
+        aggregateId: String(data.applicationId),
+        idempotencyKey: `admission-approved:${data.applicationId}:${resolvedId}`,
+        payloadJson: {
+          applicationId: data.applicationId,
+          studentId: createdStudent.StudentID,
+          admissionNo: resolvedId,
+          classId: data.classId,
+        },
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+      });
+
+      await recordIntegrationEvent(tx, {
+        eventType: "STUDENT_IDENTITY_CREATED",
+        aggregateType: "Student",
+        aggregateId: String(createdStudent.StudentID),
+        idempotencyKey: `student-identity-created:${createdStudent.StudentID}`,
+        payloadJson: {
+          studentId: createdStudent.StudentID,
+          admissionNo: resolvedId,
+          classId: data.classId,
+        },
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+      });
+
+      return { student: createdStudent, admissionNo: resolvedId };
     });
 
     const recipientEmail = (data.parentEmail || app.parentEmail || "").trim();
@@ -1170,7 +1283,7 @@ export async function enrollApplicantToStudent(data: {
 }
 
 export async function rejectAdmissionApplication(applicationId: number, reason?: string) {
-  await requireCapability("MANAGE_STUDENTS");
+  const actor = await requireCapability("MANAGE_STUDENTS");
 
   try {
     const app = await prisma.admission_Application.findUnique({
@@ -1184,6 +1297,15 @@ export async function rejectAdmissionApplication(applicationId: number, reason?:
     await prisma.admission_Application.update({
       where: { id: applicationId },
       data: { status: "Rejected" },
+    });
+
+    await writeAuditLog({
+      actorId: actor.UserID,
+      action: "ADMISSION_APPLICATION_REJECTED",
+      entity: "Admission_Application",
+      entityId: applicationId,
+      oldValue: { status: app.status },
+      newValue: { status: "Rejected", reason: reason || null },
     });
 
     const notification = await sendAdmissionDecisionNotification({
@@ -1302,6 +1424,14 @@ export async function deleteStudent(studentId: number) {
           data: { IsActive: false, TokenVersion: { increment: 1 } },
         });
       }
+      await tx.cbtAttempt.updateMany({
+        where: { studentId, status: "ACTIVE" },
+        data: {
+          status: "TERMINATED",
+          submittedAt: new Date(),
+          terminationReason: "ENROLMENT_STATUS_WITHDRAWN",
+        },
+      });
       await writeAuditLog({
         tx,
         actorId: actor.UserID,
@@ -1310,6 +1440,19 @@ export async function deleteStudent(studentId: number) {
         entityId: studentId,
         oldValue: { enrolmentStatus: student.EnrolmentStatus, admissionNo: student.AdmissionNo },
         newValue: { enrolmentStatus: "WITHDRAWN" },
+      });
+      const { recordIntegrationEvent } = await import("@/lib/outbox");
+      await recordIntegrationEvent(tx, {
+        eventType: "EXAM_ELIGIBILITY_CHANGED",
+        aggregateType: "Student",
+        aggregateId: String(studentId),
+        idempotencyKey: `student-withdrawn:${studentId}:${Date.now()}`,
+        payloadJson: {
+          studentId,
+          previousStatus: student.EnrolmentStatus,
+          nextStatus: "WITHDRAWN",
+        },
+        actorUserId: actor.UserID,
       });
     });
 
@@ -1866,6 +2009,546 @@ export async function verifyStepUpTotpAction(code: string, actionName: string) {
     };
   } catch (error: any) {
     return { success: false, error: error.message || "Failed to verify step-up TOTP." };
+  }
+}
+
+// =========================================================================
+// PHASE 6.1: SELF-SERVICE TOTP STATUS, RECOVERY CODES & DISABLE WITH STEP-UP
+// =========================================================================
+
+export async function getMyTotpSecurityStatus() {
+  try {
+    const actor = await requireActiveUser();
+    const user = await prisma.user.findUnique({
+      where: { UserID: actor.UserID },
+      select: {
+        Email: true,
+        TotpEnabled: true,
+        TotpSecret: true,
+        TotpBackupCodes: true,
+      },
+    });
+    if (!user) return { success: false, error: "Account not found." };
+
+    let remainingRecoveryCodes = 0;
+    if (user.TotpBackupCodes) {
+      try {
+        const parsed = JSON.parse(user.TotpBackupCodes);
+        if (Array.isArray(parsed)) remainingRecoveryCodes = parsed.length;
+      } catch {
+        remainingRecoveryCodes = 0;
+      }
+    }
+
+    return {
+      success: true,
+      email: user.Email,
+      totpEnabled: Boolean(user.TotpEnabled),
+      hasPendingEnrollment: Boolean(!user.TotpEnabled && user.TotpSecret),
+      remainingRecoveryCodes,
+    };
+  } catch (error: any) {
+    return { success: false, error: error.message || "Failed to load 2FA status." };
+  }
+}
+
+export async function regenerateMyTotpRecoveryCodes(totpCode: string) {
+  try {
+    const actor = await requireActiveUser();
+    const rl = await rateLimit(`totp_regen:${actor.UserID}`, 3, 600);
+    if (!rl.success) {
+      return { success: false, error: "Too many recovery regeneration requests. Wait 10 minutes." };
+    }
+
+    const user = await prisma.user.findUnique({ where: { UserID: actor.UserID } });
+    if (!user?.TotpEnabled || !user.TotpSecret) {
+      return { success: false, error: "Enable 2FA on your account before regenerating recovery codes." };
+    }
+
+    const cleanCode = (totpCode || "").trim();
+    const plainSecret = decryptTotpSecret(user.TotpSecret);
+    if (!verifyTotpCode(plainSecret, cleanCode)) {
+      return { success: false, error: "Invalid 6-digit authenticator code." };
+    }
+
+    const claimed = await claimTotpCodeSingleUse(actor.UserID, cleanCode);
+    if (!claimed) {
+      return { success: false, error: "Code already used. Wait for the next 30-second code." };
+    }
+
+    const { plainCodes, codeHashes } = generateRecoveryCodes();
+    await prisma.user.update({
+      where: { UserID: actor.UserID },
+      data: { TotpBackupCodes: JSON.stringify(codeHashes) },
+    });
+
+    await writeAuditLog({
+      actorId: actor.UserID,
+      action: "TOTP_RECOVERY_CODES_REGENERATED",
+      entity: "User",
+      entityId: actor.UserID,
+      newValue: { recoveryCodeCount: plainCodes.length },
+    });
+
+    return {
+      success: true,
+      recoveryCodes: plainCodes,
+      message: "New single-use recovery codes generated. Prior codes are invalidated.",
+    };
+  } catch (error: any) {
+    return { success: false, error: error.message || "Failed to regenerate recovery codes." };
+  }
+}
+
+export async function disableMyTotpWithStepUp(totpCodeOrRecovery: string) {
+  try {
+    const actor = await requireActiveUser();
+    const verifyRes = await verifyStepUpTotpAction(totpCodeOrRecovery, "DISABLE_OWN_TOTP_2FA");
+    if (!verifyRes.success) {
+      return { success: false, error: verifyRes.error || "2FA verification failed." };
+    }
+
+    await prisma.user.update({
+      where: { UserID: actor.UserID },
+      data: {
+        TotpEnabled: false,
+        TotpSecret: null,
+        TotpBackupCodes: null,
+      },
+    });
+
+    await writeAuditLog({
+      actorId: actor.UserID,
+      action: "TOTP_2FA_DISABLED",
+      entity: "User",
+      entityId: actor.UserID,
+      newValue: { totpEnabled: false },
+    });
+
+    return { success: true, message: "2FA has been disabled on your account." };
+  } catch (error: any) {
+    return { success: false, error: error.message || "Failed to disable 2FA." };
+  }
+}
+
+// =========================================================================
+// PHASE 2.2: ADMINISTRATOR-ISSUED SINGLE-USE STAFF INVITATIONS (StaffInvite)
+// =========================================================================
+
+const INVITABLE_STAFF_ROLES = new Set([
+  "TEACHER",
+  "FORM_MASTER",
+  "BURSAR",
+  "ADMISSIONS",
+  "PRINCIPAL",
+  "ADMIN",
+  "SUPER_ADMIN",
+]);
+
+function mapRoleNameToLegacyBaseRole(role: string): string {
+  const upper = role.toUpperCase();
+  if (upper === "TEACHER" || upper === "FORM_MASTER") return "Teacher";
+  return "Admin";
+}
+
+function validateStrongStaffPassword(password: string): string | null {
+  if (!password || password.length < 8 || password.length > 128) {
+    return "Password must be between 8 and 128 characters.";
+  }
+  if (!/[a-zA-Z]/.test(password) || !/\d/.test(password) || !/[!@#$%^&*(),.?":{}|<>]/.test(password)) {
+    return "Password must include letters, numbers, and at least one special character.";
+  }
+  return null;
+}
+
+export async function issueStaffInvitation(data: {
+  email: string;
+  fullName?: string;
+  role: string;
+  capabilities?: string[];
+  formMasterClassId?: number | null;
+  subjectAllocations?: Array<{ subjectId: number; classId: number }>;
+  expiresInDays?: number;
+}) {
+  try {
+    const actor = await requireCapability("MANAGE_USERS");
+    await requireStepUpIfTotpEnabled(actor.UserID, "issueStaffInvitation");
+
+    const cleanEmail = (data.email || "").trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      return { success: false, error: "Valid staff email address is required." };
+    }
+
+    const cleanRole = (data.role || "TEACHER").trim().toUpperCase();
+    if (!INVITABLE_STAFF_ROLES.has(cleanRole)) {
+      return { success: false, error: "Unsupported staff role requested." };
+    }
+
+    const existingUser = await prisma.user.findUnique({
+      where: { Email: cleanEmail },
+      select: { UserID: true },
+    });
+    if (existingUser) {
+      return { success: false, error: `A user account already exists for ${cleanEmail}.` };
+    }
+
+    const rawToken = crypto.randomBytes(24).toString("hex");
+    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+    const maskedCode = `STF-****${rawToken.slice(-6).toUpperCase()}`;
+    const ttlDays = Math.min(Math.max(1, Number(data.expiresInDays || 7)), 14);
+    const expiresAt = new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000);
+    const baseUrl = (
+      process.env.NEXT_PUBLIC_APP_URL ||
+      process.env.NEXTAUTH_URL ||
+      "https://wofs.vercel.app"
+    ).replace(/\/$/, "");
+    const inviteUrl = `${baseUrl}/portal/staff-invite?token=${encodeURIComponent(rawToken)}`;
+
+    const safeCaps = Array.isArray(data.capabilities)
+      ? data.capabilities.filter((c) => ALL_CAPABILITIES.includes(c as Capability))
+      : [];
+
+    const created = await prisma.$transaction(async (tx) => {
+      // Revoke any prior pending invites for this exact email
+      await tx.staffInvite.updateMany({
+        where: {
+          email: cleanEmail,
+          usedAt: null,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: new Date(),
+          revokedById: actor.UserID,
+          revokeReason: "SUPERSEDED_BY_NEW_INVITE",
+        },
+      });
+
+      const invite = await tx.staffInvite.create({
+        data: {
+          email: cleanEmail,
+          fullName: data.fullName?.trim() || null,
+          role: cleanRole as any,
+          capabilitiesJson: safeCaps.length > 0 ? safeCaps : undefined,
+          formMasterClassId: data.formMasterClassId ? Number(data.formMasterClassId) : null,
+          subjectAllocationsJson:
+            Array.isArray(data.subjectAllocations) && data.subjectAllocations.length > 0
+              ? data.subjectAllocations
+              : undefined,
+          tokenHash,
+          maskedCode,
+          invitedById: actor.UserID,
+          expiresAt,
+        },
+      });
+
+      await writeAuditLog({
+        tx,
+        actorId: actor.UserID,
+        action: "STAFF_INVITE_ISSUED",
+        entity: "StaffInvite",
+        entityId: invite.id,
+        newValue: {
+          email: cleanEmail,
+          role: cleanRole,
+          maskedCode,
+          expiresAt: expiresAt.toISOString(),
+        },
+      });
+
+      const { recordIntegrationEvent } = await import("@/lib/outbox");
+      await recordIntegrationEvent(tx, {
+        eventType: "STAFF_INVITE_ISSUED",
+        aggregateType: "StaffInvite",
+        aggregateId: invite.id,
+        idempotencyKey: `staff-invite-issued:${invite.id}`,
+        payloadJson: { email: cleanEmail, role: cleanRole, maskedCode },
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+      });
+
+      return invite;
+    });
+
+    const { buildStaffInvitationEmail } = await import("@/lib/email");
+    const { dispatchTrackedEmailBatch } = await import("@/lib/notifications");
+    const tpl = buildStaffInvitationEmail({
+      recipientName: data.fullName,
+      roleLabel: cleanRole,
+      inviteUrl,
+      expiresAt,
+      invitedByEmail: actor.Email,
+    });
+    const emailRes = await dispatchTrackedEmailBatch({
+      templateKey: "STAFF_INVITATION",
+      scopeKey: `staff-invite:${created.id}`,
+      recipients: [cleanEmail],
+      subject: tpl.subject,
+      html: tpl.html,
+      metadata: { inviteId: created.id, role: cleanRole },
+    });
+
+    revalidatePath("/portal/admin/teachers");
+    revalidatePath("/portal/admin/users");
+    return {
+      success: true,
+      inviteId: created.id,
+      email: cleanEmail,
+      maskedCode,
+      inviteUrl,
+      expiresAt: expiresAt.toISOString(),
+      emailSent: emailRes.sentCount > 0,
+    };
+  } catch (error: any) {
+    return { success: false, error: error.message || "Failed to issue staff invitation." };
+  }
+}
+
+export async function getStaffInvitationsList() {
+  try {
+    await requireCapability(["MANAGE_USERS", "MANAGE_STRUCTURE"]);
+    const invites = await prisma.staffInvite.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 40,
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        role: true,
+        maskedCode: true,
+        expiresAt: true,
+        usedAt: true,
+        revokedAt: true,
+        revokeReason: true,
+        createdAt: true,
+      },
+    });
+    const nowMs = Date.now();
+    return {
+      success: true,
+      invites: invites.map((inv) => ({
+        ...inv,
+        isExpired: !inv.usedAt && !inv.revokedAt && inv.expiresAt.getTime() < nowMs,
+        expiresAt: inv.expiresAt.toISOString(),
+        usedAt: inv.usedAt ? inv.usedAt.toISOString() : null,
+        revokedAt: inv.revokedAt ? inv.revokedAt.toISOString() : null,
+        createdAt: inv.createdAt.toISOString(),
+      })),
+    };
+  } catch (error: any) {
+    return { success: false, invites: [], error: error.message || "Failed to fetch staff invites." };
+  }
+}
+
+export async function revokeStaffInvitation(inviteId: string, reason?: string) {
+  try {
+    const actor = await requireCapability("MANAGE_USERS");
+    const existing = await prisma.staffInvite.findUnique({ where: { id: inviteId } });
+    if (!existing) return { success: false, error: "Staff invitation not found." };
+    if (existing.usedAt) return { success: false, error: "Invitation has already been redeemed." };
+    if (existing.revokedAt) return { success: false, error: "Invitation is already revoked." };
+
+    await prisma.staffInvite.update({
+      where: { id: inviteId },
+      data: {
+        revokedAt: new Date(),
+        revokedById: actor.UserID,
+        revokeReason: reason?.trim() || "REVOKED_BY_ADMIN",
+      },
+    });
+
+    await writeAuditLog({
+      actorId: actor.UserID,
+      action: "STAFF_INVITE_REVOKED",
+      entity: "StaffInvite",
+      entityId: inviteId,
+      newValue: { email: existing.email, reason: reason?.trim() || "REVOKED_BY_ADMIN" },
+    });
+
+    revalidatePath("/portal/admin/teachers");
+    revalidatePath("/portal/admin/users");
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message || "Failed to revoke invitation." };
+  }
+}
+
+export async function validateStaffInvitationToken(rawToken: string) {
+  try {
+    const cleanToken = (rawToken || "").trim();
+    if (!cleanToken || cleanToken.length < 16) {
+      return { success: false, error: "Invalid invitation link." };
+    }
+    const tokenHash = crypto.createHash("sha256").update(cleanToken).digest("hex");
+    const invite = await prisma.staffInvite.findUnique({ where: { tokenHash } });
+    if (!invite) return { success: false, error: "Invitation link is invalid." };
+    if (invite.revokedAt) return { success: false, error: "This staff invitation was revoked by an administrator." };
+    if (invite.usedAt) return { success: false, error: "This invitation has already been redeemed." };
+    if (invite.expiresAt < new Date()) return { success: false, error: "This invitation has expired." };
+
+    return {
+      success: true,
+      email: invite.email,
+      fullName: invite.fullName,
+      role: invite.role,
+      expiresAt: invite.expiresAt.toISOString(),
+    };
+  } catch (error: any) {
+    return { success: false, error: error.message || "Unable to verify staff invitation." };
+  }
+}
+
+export async function acceptStaffInvitation(data: {
+  token: string;
+  email: string;
+  password: string;
+}) {
+  try {
+    const cleanToken = (data.token || "").trim();
+    const cleanEmail = (data.email || "").trim().toLowerCase();
+    const rl = await rateLimit(`staff_invite_accept:${cleanEmail}`, 6, 600);
+    if (!rl.success) {
+      return { success: false, error: "Too many activation attempts. Wait 10 minutes and retry." };
+    }
+
+    const pwdErr = validateStrongStaffPassword(data.password);
+    if (pwdErr) return { success: false, error: pwdErr };
+    if (!cleanToken) return { success: false, error: "Invitation token is required." };
+
+    const tokenHash = crypto.createHash("sha256").update(cleanToken).digest("hex");
+    const invite = await prisma.staffInvite.findUnique({ where: { tokenHash } });
+    if (!invite) return { success: false, error: "Invalid staff invitation token." };
+    if (invite.revokedAt) return { success: false, error: "This invitation has been revoked." };
+    if (invite.usedAt) return { success: false, error: "This invitation has already been used." };
+    if (invite.expiresAt < new Date()) return { success: false, error: "This invitation has expired." };
+
+    if (invite.email.toLowerCase() !== cleanEmail) {
+      return {
+        success: false,
+        error: "Email mismatch: Staff invitations are locked to the email address specified by Administration.",
+      };
+    }
+
+    const existingUser = await prisma.user.findUnique({ where: { Email: cleanEmail } });
+    if (existingUser) {
+      return { success: false, error: "An active account already exists for this email." };
+    }
+
+    const passwordHash = await bcrypt.hash(data.password, 12);
+    const legacyBaseRoleName = mapRoleNameToLegacyBaseRole(invite.role);
+    let baseRole = await prisma.role.findFirst({ where: { RoleName: legacyBaseRoleName } });
+    if (!baseRole) {
+      baseRole = await prisma.role.create({
+        data: { RoleName: legacyBaseRoleName, Permissions: "{}" },
+      });
+    }
+
+    const activeTerm = await prisma.academic_Term.findFirst({
+      where: { IsActive: true },
+      orderBy: { TermID: "desc" },
+    });
+
+    const createdUser = await prisma.$transaction(async (tx) => {
+      // Atomic single-use claim on StaffInvite
+      const claimed = await tx.staffInvite.updateMany({
+        where: {
+          id: invite.id,
+          usedAt: null,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        data: { usedAt: new Date() },
+      });
+      if (claimed.count === 0) {
+        throw new Error("Invitation could not be claimed (already used, revoked, or expired).");
+      }
+
+      const caps: Capability[] = Array.isArray(invite.capabilitiesJson)
+        ? (invite.capabilitiesJson as string[]).filter((c): c is Capability =>
+            (ALL_CAPABILITIES as readonly string[]).includes(c)
+          )
+        : [];
+
+      const user = await tx.user.create({
+        data: {
+          Uuid: crypto.randomUUID(),
+          Email: cleanEmail,
+          PasswordHash: passwordHash,
+          RoleID: baseRole.RoleID,
+          IsActive: true,
+          Capabilities: caps,
+          RoleAssignments: {
+            create: {
+              Role: invite.role,
+              AssignedBy: `INVITE:${invite.invitedById}`,
+            },
+          },
+        },
+      });
+
+      if (invite.formMasterClassId) {
+        await tx.class.update({
+          where: { ClassID: invite.formMasterClassId },
+          data: { FormMasterID: user.UserID },
+        });
+      }
+
+      const allocs = Array.isArray(invite.subjectAllocationsJson)
+        ? (invite.subjectAllocationsJson as Array<{ subjectId: number; classId: number }>)
+        : [];
+      for (const a of allocs) {
+        const sid = Number(a.subjectId);
+        const cid = Number(a.classId);
+        if (sid > 0 && cid > 0) {
+          await tx.teacher_Subject_Map.create({
+            data: {
+              TeacherID: user.UserID,
+              SubjectID: sid,
+              ClassID: cid,
+              TermID: activeTerm?.TermID || null,
+            },
+          });
+        }
+      }
+
+      await writeAuditLog({
+        tx,
+        actorId: user.UserID,
+        action: "STAFF_INVITE_REDEEMED",
+        entity: "StaffInvite",
+        entityId: invite.id,
+        newValue: {
+          userId: user.UserID,
+          email: cleanEmail,
+          role: invite.role,
+          formMasterClassId: invite.formMasterClassId,
+          allocationsCount: allocs.length,
+        },
+      });
+
+      const { recordIntegrationEvent } = await import("@/lib/outbox");
+      await recordIntegrationEvent(tx, {
+        eventType: "STAFF_INVITE_REDEEMED",
+        aggregateType: "User",
+        aggregateId: String(user.UserID),
+        idempotencyKey: `staff-invite-redeemed:${invite.id}`,
+        payloadJson: { userId: user.UserID, email: cleanEmail, role: invite.role },
+        actorUserId: user.UserID,
+        processImmediatelyAsProcessed: true,
+      });
+
+      return user;
+    });
+
+    revalidatePath("/portal/admin/teachers");
+    revalidatePath("/portal/admin/users");
+    return {
+      success: true,
+      email: createdUser.Email,
+      role: invite.role,
+      message: "Staff account activated! You can now sign in with your new password.",
+    };
+  } catch (error: any) {
+    return { success: false, error: error.message || "Failed to accept staff invitation." };
   }
 }
 

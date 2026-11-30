@@ -51,6 +51,50 @@ export function gradeFor(
     return { grade: "F9", remark: "Fail" };
 }
 
+export const WAEC_GRADE_SCALE_TABLE = [
+    { grade: "A1", min: 75, max: 100, remark: "Excellent" },
+    { grade: "B2", min: 70, max: 74, remark: "Very Good" },
+    { grade: "B3", min: 65, max: 69, remark: "Good" },
+    { grade: "C4", min: 60, max: 64, remark: "Credit" },
+    { grade: "C5", min: 55, max: 59, remark: "Credit" },
+    { grade: "C6", min: 50, max: 54, remark: "Credit" },
+    { grade: "D7", min: 45, max: 49, remark: "Pass" },
+    { grade: "E8", min: 40, max: 44, remark: "Pass" },
+    { grade: "F9", min: 0, max: 39, remark: "Fail" },
+] as const;
+
+export const WAEC_GRADING_LEGEND_TEXT =
+    "A1 (75–100: Excellent) • B2 (70–74: Very Good) • B3 (65–69: Good) • C4 (60–64: Credit) • C5 (55–59: Credit) • C6 (50–54: Credit) • D7 (45–49: Pass) • E8 (40–44: Pass) • F9 (0–39: Fail)";
+
+export function resolveGradeBandsForLevel(level?: string | null): GradeBandRule[] {
+    const upper = String(level || "").toUpperCase();
+    if (upper.includes("PRIMARY") || upper.includes("NURSERY") || upper.includes("CRECHE")) {
+        return PRIMARY_BANDS;
+    }
+    return WAEC_SECONDARY_BANDS;
+}
+
+export function remarkForGrade(
+    grade?: string | null,
+    explicitRemark?: string | null,
+    level?: string | null
+): string {
+    const cleanExplicit = (explicitRemark || "").trim();
+    if (cleanExplicit && cleanExplicit !== "—" && cleanExplicit !== "-") {
+        return cleanExplicit;
+    }
+    const cleanGrade = String(grade || "").trim().toUpperCase();
+    const bands = resolveGradeBandsForLevel(level);
+    const matched = bands.find((b) => b.grade.toUpperCase() === cleanGrade);
+    if (matched) return matched.remark;
+    if (cleanGrade === "A") return "Excellent";
+    if (cleanGrade === "B") return "Very Good";
+    if (cleanGrade === "C") return "Credit";
+    if (cleanGrade === "D" || cleanGrade === "E") return "Pass";
+    if (cleanGrade === "F") return "Fail";
+    return "Evaluated";
+}
+
 /**
  * Section B.4.4: Subject class statistics over ENTERED rows only.
  */

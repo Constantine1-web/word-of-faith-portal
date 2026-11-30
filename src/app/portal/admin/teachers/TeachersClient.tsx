@@ -6,6 +6,9 @@ import {
   removeSubjectTeacherMap,
   enrollTeacherComplete,
   assignFormMaster,
+  issueStaffInvitation,
+  revokeStaffInvitation,
+  getStaffInvitationsList,
 } from "@/app/actions/admin";
 import {
   FiPlus,
@@ -26,31 +29,39 @@ export default function TeachersClient({
   classes,
   subjects,
   activeTerm,
+  initialInvites = [],
 }: {
   initialTeachers: any[];
   classes: any[];
   subjects: any[];
   activeTerm: any;
+  initialInvites?: any[];
 }) {
   const [teachers, setTeachers] = useState<any[]>(initialTeachers);
   const [classList, setClassList] = useState<any[]>(classes);
+  const [staffInvites, setStaffInvites] = useState<any[]>(initialInvites);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Newly provisioned teacher credential card
+  // Newly provisioned teacher credential or invite link card
   const [provisionedCredentials, setProvisionedCredentials] = useState<{
+    mode: "INVITE" | "DIRECT";
     email: string;
-    password: string;
+    password?: string;
+    inviteUrl?: string;
+    maskedCode?: string;
     formMasterClass: string | null;
     subjectCount: number;
     emailSent: boolean;
   } | null>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
 
-  // 1-Step Enroll New Teacher Wizard Modal State
+  // 1-Step Enroll New Teacher Wizard Modal State (default single-use StaffInvite)
   const [showEnrollModal, setShowEnrollModal] = useState(false);
+  const [enrollMode, setEnrollMode] = useState<"INVITE" | "DIRECT">("INVITE");
+  const [inviteRole, setInviteRole] = useState<string>("TEACHER");
   const [newEmail, setNewEmail] = useState("");
   const [newStaffTitle, setNewStaffTitle] = useState("");
   const [newPassword, setNewPassword] = useState("Wof@Teacher2026!");
@@ -169,6 +180,51 @@ export default function TeachersClient({
     setSuccess("");
     setProvisionedCredentials(null);
 
+    if (enrollMode === "INVITE") {
+      const fmClassIdNum = newFormMasterClassId ? parseInt(newFormMasterClassId, 10) : null;
+      const fmClassObj = fmClassIdNum ? classList.find((c) => c.ClassID === fmClassIdNum) : null;
+      const effectiveRole = fmClassIdNum ? "FORM_MASTER" : inviteRole;
+
+      const res = await issueStaffInvitation({
+        email: newEmail,
+        fullName: newStaffTitle,
+        role: effectiveRole,
+        formMasterClassId: fmClassIdNum,
+        subjectAllocations: queuedAllocations.map((q) => ({
+          subjectId: q.subjectId,
+          classId: q.classId,
+        })),
+      });
+
+      if (res.success && res.inviteUrl) {
+        setProvisionedCredentials({
+          mode: "INVITE",
+          email: res.email || newEmail,
+          inviteUrl: res.inviteUrl,
+          maskedCode: res.maskedCode,
+          formMasterClass: fmClassObj?.ClassName || null,
+          subjectCount: queuedAllocations.length,
+          emailSent: Boolean(res.emailSent),
+        });
+        setSuccess(
+          `Single-use staff invitation issued for ${res.email} (${effectiveRole})${
+            res.emailSent ? " and emailed cleanly!" : " — copy the invite link below."
+          }`
+        );
+        const listRes = await getStaffInvitationsList();
+        if (listRes.success) setStaffInvites(listRes.invites);
+        setShowEnrollModal(false);
+        setNewEmail("");
+        setNewStaffTitle("");
+        setNewFormMasterClassId("");
+        setQueuedAllocations([]);
+      } else {
+        setError(res.error || "Failed to issue staff invitation.");
+      }
+      setLoading(false);
+      return;
+    }
+
     const res = await enrollTeacherComplete({
       email: newEmail,
       password: newPassword,
@@ -216,6 +272,7 @@ export default function TeachersClient({
         : null;
 
       setProvisionedCredentials({
+        mode: "DIRECT",
         email: res.teacher.Email,
         password: res.generatedPassword || newPassword,
         formMasterClass: fmClassObj?.ClassName || null,
@@ -240,6 +297,24 @@ export default function TeachersClient({
       setError(res.error || "Failed to enroll teacher");
     }
 
+    setLoading(false);
+  };
+
+  const handleRevokeInvite = async (inviteId: string, inviteEmail: string) => {
+    if (!confirm(`Revoke pending invitation for ${inviteEmail}? The invite link will immediately stop working.`)) {
+      return;
+    }
+    setLoading(true);
+    setError("");
+    setSuccess("");
+    const res = await revokeStaffInvitation(inviteId, "Revoked by administrator from staff directory");
+    if (res.success) {
+      const listRes = await getStaffInvitationsList();
+      if (listRes.success) setStaffInvites(listRes.invites);
+      setSuccess(`Revoked invitation for ${inviteEmail}.`);
+    } else {
+      setError(res.error || "Failed to revoke invitation.");
+    }
     setLoading(false);
   };
 
@@ -532,14 +607,27 @@ export default function TeachersClient({
         >
           <div>
             <div style={{ fontSize: "0.78rem", fontWeight: 800, color: "var(--status-success-text)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-              New Staff Account Provisioned Ready for Login
+              {provisionedCredentials.mode === "INVITE"
+                ? `Single-Use Staff Invitation Issued (${provisionedCredentials.maskedCode || "ACTIVE"})`
+                : "New Staff Account Provisioned Ready for Login"}
             </div>
             <div style={{ marginTop: "0.35rem", fontSize: "0.95rem", color: "var(--text-primary)" }}>
               <strong>Email:</strong> <code>{provisionedCredentials.email}</code> &nbsp;|&nbsp;{" "}
-              <strong>Temporary Password:</strong>{" "}
-              <code style={{ background: "var(--bg-card)", border: "1px solid var(--status-success-border)", padding: "2px 8px", borderRadius: "4px", fontWeight: 800, color: "var(--status-success-text)" }}>
-                {provisionedCredentials.password}
-              </code>
+              {provisionedCredentials.mode === "INVITE" ? (
+                <>
+                  <strong>Invite Link:</strong>{" "}
+                  <code style={{ background: "var(--bg-card)", border: "1px solid var(--status-success-border)", padding: "2px 8px", borderRadius: "4px", fontWeight: 700, fontSize: "0.8rem" }}>
+                    {provisionedCredentials.inviteUrl}
+                  </code>
+                </>
+              ) : (
+                <>
+                  <strong>Temporary Password:</strong>{" "}
+                  <code style={{ background: "var(--bg-card)", border: "1px solid var(--status-success-border)", padding: "2px 8px", borderRadius: "4px", fontWeight: 800, color: "var(--status-success-text)" }}>
+                    {provisionedCredentials.password}
+                  </code>
+                </>
+              )}
             </div>
             <div style={{ marginTop: "0.25rem", fontSize: "0.82rem", color: "var(--text-secondary)" }}>
               {provisionedCredentials.formMasterClass
@@ -547,20 +635,28 @@ export default function TeachersClient({
                 : ""}
               {provisionedCredentials.subjectCount} Subject Allocation(s) •{" "}
               {provisionedCredentials.emailSent
-                ? "Onboarding email dispatched via SMTP"
-                : "Credentials ready to share"}
+                ? "Email dispatched"
+                : "Ready to share"}
             </div>
           </div>
 
           <div style={{ display: "flex", gap: "0.6rem" }}>
             <button
               type="button"
-              onClick={handleCopyCredentials}
+              onClick={() => {
+                const payload =
+                  provisionedCredentials.mode === "INVITE"
+                    ? `Word of Faith Schools Staff Invitation\nEmail: ${provisionedCredentials.email}\nSingle-Use Activation Link: ${provisionedCredentials.inviteUrl}`
+                    : `Word of Faith Schools Educator Login\nEmail: ${provisionedCredentials.email}\nPassword: ${provisionedCredentials.password}`;
+                navigator.clipboard?.writeText(payload);
+                setCopiedCreds(true);
+                setTimeout(() => setCopiedCreds(false), 2500);
+              }}
               className="btn btn-primary"
               style={{ display: "flex", alignItems: "center", gap: "0.4rem", padding: "0.55rem 1rem", fontSize: "0.85rem" }}
             >
               {copiedCreds ? <FiCheck /> : <FiCopy />}
-              {copiedCreds ? "Copied!" : "Copy Login Credentials"}
+              {copiedCreds ? "Copied!" : provisionedCredentials.mode === "INVITE" ? "Copy Invite Link" : "Copy Login Credentials"}
             </button>
             <button
               type="button"
@@ -823,6 +919,148 @@ export default function TeachersClient({
         )}
       </div>
 
+      {/* ISSUED STAFF INVITATIONS PANEL (Phase 2.2 Governance) */}
+      <div
+        className="card"
+        style={{
+          marginTop: "2rem",
+          padding: "1.5rem",
+          borderTop: "3px solid var(--accent-gold, #c9a227)",
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "0.75rem",
+            marginBottom: "1rem",
+          }}
+        >
+          <div>
+            <h3 style={{ margin: 0, fontSize: "1.05rem", color: "var(--text-heading)", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+              <FiMail /> Issued Staff Invitations ({staffInvites.length})
+            </h3>
+            <p style={{ margin: "0.25rem 0 0 0", fontSize: "0.82rem", color: "var(--text-muted)" }}>
+              Single-use onboarding links bound to approved email addresses and target roles.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={async () => {
+              setLoading(true);
+              const res = await getStaffInvitationsList();
+              if (res.success) setStaffInvites(res.invites);
+              setLoading(false);
+            }}
+            className="btn btn-outline"
+            style={{ padding: "0.4rem 0.75rem", fontSize: "0.82rem", display: "flex", alignItems: "center", gap: "0.35rem" }}
+          >
+            <FiRefreshCw size={13} /> Refresh Invites
+          </button>
+        </div>
+
+        {staffInvites.length === 0 ? (
+          <p style={{ color: "var(--text-muted)", fontSize: "0.88rem", margin: 0 }}>
+            No staff invitations issued yet. Use &ldquo;Enroll New Teacher&rdquo; in Invite mode to issue a single-use onboarding link.
+          </p>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid var(--border-primary)", textAlign: "left", color: "var(--text-muted)" }}>
+                  <th style={{ padding: "0.6rem 0.5rem" }}>Staff / Email</th>
+                  <th style={{ padding: "0.6rem 0.5rem" }}>Role</th>
+                  <th style={{ padding: "0.6rem 0.5rem" }}>Invite Code</th>
+                  <th style={{ padding: "0.6rem 0.5rem" }}>Status</th>
+                  <th style={{ padding: "0.6rem 0.5rem" }}>Expires</th>
+                  <th style={{ padding: "0.6rem 0.5rem", textAlign: "right" }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {staffInvites.map((inv: any) => {
+                  const isExpired = Boolean(inv.isExpired);
+                  const statusLabel = inv.revokedAt
+                    ? "REVOKED"
+                    : inv.usedAt
+                      ? "ACTIVATED"
+                      : isExpired
+                        ? "EXPIRED"
+                        : "PENDING";
+                  const badgeBg =
+                    statusLabel === "ACTIVATED"
+                      ? "var(--status-success-bg)"
+                      : statusLabel === "PENDING"
+                        ? "var(--status-warning-bg)"
+                        : "var(--status-error-bg)";
+                  const badgeColor =
+                    statusLabel === "ACTIVATED"
+                      ? "var(--status-success-text)"
+                      : statusLabel === "PENDING"
+                        ? "var(--status-warning-text)"
+                        : "var(--status-error-text)";
+                  return (
+                    <tr key={inv.id} style={{ borderBottom: "1px solid var(--border-subtle, var(--border-primary))" }}>
+                      <td style={{ padding: "0.65rem 0.5rem" }}>
+                        <div style={{ fontWeight: 600, color: "var(--text-heading)" }}>
+                          {inv.fullName || inv.email}
+                        </div>
+                        {inv.fullName && (
+                          <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>{inv.email}</div>
+                        )}
+                      </td>
+                      <td style={{ padding: "0.65rem 0.5rem" }}>
+                        <span className="badge" style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-primary)", fontSize: "0.75rem" }}>
+                          {inv.role}
+                        </span>
+                      </td>
+                      <td style={{ padding: "0.65rem 0.5rem", fontFamily: "monospace", fontSize: "0.8rem" }}>
+                        {inv.maskedCode || "—"}
+                      </td>
+                      <td style={{ padding: "0.65rem 0.5rem" }}>
+                        <span
+                          className="badge"
+                          style={{ background: badgeBg, color: badgeColor, fontWeight: 700, fontSize: "0.72rem" }}
+                        >
+                          {statusLabel}
+                        </span>
+                      </td>
+                      <td style={{ padding: "0.65rem 0.5rem", fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                        {inv.expiresAt ? new Date(inv.expiresAt).toLocaleDateString() : "—"}
+                      </td>
+                      <td style={{ padding: "0.65rem 0.5rem", textAlign: "right" }}>
+                        {statusLabel === "PENDING" ? (
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() => handleRevokeInvite(inv.id, inv.email)}
+                            className="btn btn-outline"
+                            style={{
+                              padding: "0.3rem 0.65rem",
+                              fontSize: "0.76rem",
+                              color: "var(--status-error-text)",
+                              borderColor: "var(--status-error-text)",
+                            }}
+                          >
+                            Revoke
+                          </button>
+                        ) : (
+                          <span style={{ fontSize: "0.76rem", color: "var(--text-muted)" }}>
+                            {inv.usedAt ? `Used ${new Date(inv.usedAt).toLocaleDateString()}` : inv.revokeReason || "Closed"}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* 1-STEP ENROLL NEW TEACHER WIZARD MODAL */}
       {showEnrollModal && (
         <div
@@ -849,6 +1087,26 @@ export default function TeachersClient({
             </div>
 
             <form onSubmit={handleEnrollTeacherSubmit}>
+              {/* Onboarding Mode Switcher */}
+              <div style={{ display: "flex", gap: "0.5rem", marginBottom: "1rem", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={() => setEnrollMode("INVITE")}
+                  className={enrollMode === "INVITE" ? "btn btn-primary" : "btn btn-outline"}
+                  style={{ flex: "1 1 200px", fontSize: "0.82rem", padding: "0.55rem 0.85rem" }}
+                >
+                  Single-Use Invite Link (Recommended)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEnrollMode("DIRECT")}
+                  className={enrollMode === "DIRECT" ? "btn btn-primary" : "btn btn-outline"}
+                  style={{ flex: "1 1 200px", fontSize: "0.82rem", padding: "0.55rem 0.85rem" }}
+                >
+                  Direct Account Setup (In-Person)
+                </button>
+              </div>
+
               {/* Step 1: Credentials */}
               <div
                 style={{
@@ -860,7 +1118,7 @@ export default function TeachersClient({
                 }}
               >
                 <div style={{ fontSize: "0.75rem", fontWeight: 800, color: "var(--text-heading)", textTransform: "uppercase", marginBottom: "0.75rem" }}>
-                  1. Staff Identity &amp; Login Credentials
+                  1. Staff Identity &amp; {enrollMode === "INVITE" ? "Invitation Scope" : "Login Credentials"}
                 </div>
 
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "0.85rem" }}>
@@ -888,28 +1146,46 @@ export default function TeachersClient({
                   </div>
                 </div>
 
-                <div className="form-group" style={{ marginTop: "0.85rem", marginBottom: 0 }}>
-                  <label className="form-label">Initial Portal Password *</label>
-                  <div style={{ display: "flex", gap: "0.5rem" }}>
-                    <input
-                      type="text"
+                {enrollMode === "INVITE" ? (
+                  <div className="form-group" style={{ marginTop: "0.85rem", marginBottom: 0 }}>
+                    <label className="form-label">Invited Role *</label>
+                    <select
                       className="form-input"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      required
-                      minLength={8}
-                      style={{ margin: 0, fontFamily: "monospace", fontWeight: 700 }}
-                    />
-                    <button
-                      type="button"
-                      onClick={generateRandomPassword}
-                      className="btn btn-outline"
-                      style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: "0.35rem" }}
+                      value={inviteRole}
+                      onChange={(e) => setInviteRole(e.target.value)}
+                      style={{ margin: 0 }}
                     >
-                      <FiRefreshCw size={14} /> Generate
-                    </button>
+                      <option value="TEACHER">Subject Teacher</option>
+                      <option value="FORM_MASTER">Class Teacher (Form Master)</option>
+                      <option value="BURSAR">Bursar / Finance Officer</option>
+                      <option value="ADMISSIONS">Admissions Officer</option>
+                      <option value="PRINCIPAL">Principal</option>
+                    </select>
                   </div>
-                </div>
+                ) : (
+                  <div className="form-group" style={{ marginTop: "0.85rem", marginBottom: 0 }}>
+                    <label className="form-label">Initial Portal Password *</label>
+                    <div style={{ display: "flex", gap: "0.5rem" }}>
+                      <input
+                        type="text"
+                        className="form-input"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        required
+                        minLength={8}
+                        style={{ margin: 0, fontFamily: "monospace", fontWeight: 700 }}
+                      />
+                      <button
+                        type="button"
+                        onClick={generateRandomPassword}
+                        className="btn btn-outline"
+                        style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: "0.35rem" }}
+                      >
+                        <FiRefreshCw size={14} /> Generate
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Step 2: Class Teacher Designation */}

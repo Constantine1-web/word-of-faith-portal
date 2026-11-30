@@ -513,28 +513,77 @@ export async function updateAdminStudentRecord(data: {
     const parentEmail = data.parentEmail?.trim().toLowerCase() || null;
     const parsedDob = data.dateOfBirth ? new Date(data.dateOfBirth) : existing.DateOfBirth;
 
-    const updated = await prisma.student.update({
-      where: { StudentID: studentId },
-      data: {
-        FirstName: firstName,
-        LastName: lastName,
-        MiddleName: middleName,
-        PreferredName: fullDisplayName,
-        Gender: data.gender?.trim() || existing.Gender,
-        DateOfBirth:
-          parsedDob && !Number.isNaN(parsedDob.getTime()) ? parsedDob : existing.DateOfBirth,
-        ClassID: Number(data.classId) || existing.ClassID,
-        EnrolmentStatus: data.enrolmentStatus || existing.EnrolmentStatus,
-        ParentName: data.parentName?.trim() ?? existing.ParentName,
-        ParentContact: parentContact,
-        ParentEmail: parentEmail,
-        GuardianVerified: hasValidGuardianContact(parentContact, parentEmail),
-        SiblingExceptionNote:
-          data.siblingExceptionNote !== undefined
-            ? data.siblingExceptionNote.trim() || null
-            : existing.SiblingExceptionNote,
-      },
-      include: { Class: true },
+    const nextEnrolmentStatus = (data.enrolmentStatus || existing.EnrolmentStatus || "ACTIVE").toUpperCase();
+    const statusChanged = nextEnrolmentStatus !== (existing.EnrolmentStatus || "ACTIVE").toUpperCase();
+    const shouldRevokeAccess = ["SUSPENDED", "WITHDRAWN", "TRANSFERRED", "GRADUATED"].includes(
+      nextEnrolmentStatus
+    );
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const st = await tx.student.update({
+        where: { StudentID: studentId },
+        data: {
+          FirstName: firstName,
+          LastName: lastName,
+          MiddleName: middleName,
+          PreferredName: fullDisplayName,
+          Gender: data.gender?.trim() || existing.Gender,
+          DateOfBirth:
+            parsedDob && !Number.isNaN(parsedDob.getTime()) ? parsedDob : existing.DateOfBirth,
+          ClassID: Number(data.classId) || existing.ClassID,
+          EnrolmentStatus: nextEnrolmentStatus,
+          ParentName: data.parentName?.trim() ?? existing.ParentName,
+          ParentContact: parentContact,
+          ParentEmail: parentEmail,
+          GuardianVerified: hasValidGuardianContact(parentContact, parentEmail),
+          SiblingExceptionNote:
+            data.siblingExceptionNote !== undefined
+              ? data.siblingExceptionNote.trim() || null
+              : existing.SiblingExceptionNote,
+        },
+        include: { Class: true },
+      });
+
+      if (statusChanged) {
+        if (shouldRevokeAccess) {
+          await tx.cbtAttempt.updateMany({
+            where: { studentId, status: "ACTIVE" },
+            data: {
+              status: "TERMINATED",
+              submittedAt: new Date(),
+              terminationReason: `ENROLMENT_STATUS_${nextEnrolmentStatus}`,
+            },
+          });
+        }
+        if (existing.UserID) {
+          if (nextEnrolmentStatus === "SUSPENDED" || nextEnrolmentStatus === "WITHDRAWN") {
+            await tx.user.update({
+              where: { UserID: existing.UserID },
+              data: { IsActive: false, TokenVersion: { increment: 1 } },
+            });
+          } else if (nextEnrolmentStatus === "ACTIVE") {
+            await tx.user.update({
+              where: { UserID: existing.UserID },
+              data: { IsActive: true },
+            });
+          }
+        }
+        const { recordIntegrationEvent } = await import("@/lib/outbox");
+        await recordIntegrationEvent(tx, {
+          eventType: "EXAM_ELIGIBILITY_CHANGED",
+          aggregateType: "Student",
+          aggregateId: String(studentId),
+          idempotencyKey: `enrolment-status:${studentId}:${nextEnrolmentStatus}:${Date.now()}`,
+          payloadJson: {
+            studentId,
+            previousStatus: existing.EnrolmentStatus,
+            nextStatus: nextEnrolmentStatus,
+          },
+          actorUserId: actor.UserID,
+        });
+      }
+
+      return st;
     });
 
     await writeAuditLog({

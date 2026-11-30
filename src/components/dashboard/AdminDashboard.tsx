@@ -33,6 +33,7 @@ import {
   FiInbox,
   FiFileText,
   FiImage,
+  FiActivity,
 } from "react-icons/fi";
 
 const COLORS = ['#0A2540', '#14532D', '#22C55E', '#3B82F6', '#F59E0B'];
@@ -429,6 +430,16 @@ export default function AdminDashboard() {
               <h4 style={{ margin: 0, color: "var(--color-navy-blue)" }}>Attendance Register</h4>
             </div>
             <p style={{ color: "var(--color-gray-600)", fontSize: "0.85rem", margin: 0 }}>Track daily class roll-call coverage, update statuses, and flag pupils below attendance thresholds.</p>
+          </div>
+        </Link>
+
+        <Link href="/portal/admin/health" style={{ textDecoration: "none" }}>
+          <div className="hover-lift" style={{ background: "var(--color-white)", padding: "1.5rem", borderRadius: "var(--radius-md)", border: "1px solid var(--color-gray-200)", height: "100%" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.75rem" }}>
+              <div style={{ background: "var(--status-success-bg)", color: "var(--status-success-text)", padding: "0.5rem", borderRadius: "8px", display: "flex" }}><FiActivity size={20} /></div>
+              <h4 style={{ margin: 0, color: "var(--color-navy-blue)" }}>Ecosystem Integration Health</h4>
+            </div>
+            <p style={{ color: "var(--color-gray-600)", fontSize: "0.85rem", margin: 0 }}>Monitor outbox events, email delivery retries, CBT reaper telemetry, and cross-module data checks.</p>
           </div>
         </Link>
       </div>

@@ -37,6 +37,24 @@ import {
   summarizeStudentAttendance,
 } from "../../attendance-summary";
 import {
+  computeOutboxNextRetryAt,
+  OUTBOX_BACKOFF_MS,
+  recordIntegrationEvent,
+} from "../../outbox";
+import {
+  buildNotificationDedupeKey,
+  computeNotificationNextRetryAt,
+  normalizeUniqueEmailRecipients,
+} from "../../notifications";
+import {
+  WAEC_GRADING_LEGEND_TEXT,
+  WAEC_GRADE_SCALE_TABLE,
+  resolveGradeBandsForLevel,
+  remarkForGrade,
+  calculateGradeFromTenths,
+} from "../../grading";
+import { ROLE_PERMISSION_MATRIX } from "../../../server/security/capabilities";
+import {
   computeBroadcastExpiry,
   formatRemainingBroadcastTime,
   isSchoolNoticeExpired,
@@ -1966,7 +1984,209 @@ D) 14`,
     passed++;
   }
 
-  console.log(`✅ ALL ${passed}/36 SECURITY & FUNCTIONAL REGRESSION TEST SUITES PASSED.`);
+  // =========================================================================
+  // SUITE 37: Transactional Outbox Idempotency & Exponential Backoff (Phase 1.2)
+  // =========================================================================
+  {
+    const seen = new Map<string, any>();
+    const fakeTx = {
+      integrationEvent: {
+        upsert: async (args: any) => {
+          const key = args.where.idempotencyKey;
+          if (seen.has(key)) return seen.get(key);
+          const created = { id: `evt_${seen.size + 1}`, ...args.create };
+          seen.set(key, created);
+          return created;
+        },
+      },
+    };
+    const e1 = await recordIntegrationEvent(fakeTx, {
+      eventType: "PAYMENT_APPROVED",
+      aggregateType: "Payment_Record",
+      aggregateId: "44",
+      idempotencyKey: "PAYMENT_APPROVED:44",
+      payloadJson: { amount: 65000 },
+      processImmediatelyAsProcessed: true,
+    });
+    const e2 = await recordIntegrationEvent(fakeTx, {
+      eventType: "PAYMENT_APPROVED",
+      aggregateType: "Payment_Record",
+      aggregateId: "44",
+      idempotencyKey: "PAYMENT_APPROVED:44",
+      payloadJson: { amount: 65000 },
+      processImmediatelyAsProcessed: true,
+    });
+    assert.equal(e1?.id, e2?.id, "Duplicate idempotencyKey must resolve to original outbox event");
+    const t0 = new Date("2026-11-30T10:00:00Z");
+    const b1 = computeOutboxNextRetryAt(1, t0);
+    const b2 = computeOutboxNextRetryAt(2, t0);
+    const b5 = computeOutboxNextRetryAt(10, t0);
+    assert.equal(b1.getTime() - t0.getTime(), OUTBOX_BACKOFF_MS[0]);
+    assert.equal(b2.getTime() - t0.getTime(), OUTBOX_BACKOFF_MS[1]);
+    assert.equal(b5.getTime() - t0.getTime(), OUTBOX_BACKOFF_MS[OUTBOX_BACKOFF_MS.length - 1]);
+    passed++;
+  }
+
+  // =========================================================================
+  // SUITE 38: Notification Deduplication & Retry Backoff (Phase 1.3)
+  // =========================================================================
+  {
+    const norm = normalizeUniqueEmailRecipients([
+      " Bursar@WOFS.edu.ng ",
+      "bursar@wofs.edu.ng",
+      "not-an-email",
+      null,
+      undefined,
+    ]);
+    assert.deepEqual(norm, ["bursar@wofs.edu.ng"]);
+    const k1 = buildNotificationDedupeKey({
+      templateKey: "FEE_TELLER_SUBMITTED_BURSAR",
+      recipient: "BURSAR@WOFS.EDU.NG",
+      scopeKey: "PAY_99_BURSAR",
+    });
+    const k2 = buildNotificationDedupeKey({
+      templateKey: "FEE_TELLER_SUBMITTED_BURSAR",
+      recipient: "bursar@wofs.edu.ng",
+      scopeKey: "PAY_99_BURSAR",
+    });
+    assert.equal(k1, k2);
+    assert.equal(k1.length, 64);
+    const base = new Date("2026-11-30T10:00:00Z");
+    assert.ok(computeNotificationNextRetryAt(2, base).getTime() > computeNotificationNextRetryAt(1, base).getTime());
+    passed++;
+  }
+
+  // =========================================================================
+  // SUITE 39: Single-Use StaffInvite Governance Contract (Phase 2.2)
+  // =========================================================================
+  {
+    const rootDir = path.resolve(__dirname, "../../../..");
+    const prismaSchema = fs.readFileSync(path.join(rootDir, "prisma", "schema.prisma"), "utf8");
+    const adminActions = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "admin.ts"), "utf8");
+    const proxyCode = fs.readFileSync(path.join(rootDir, "src", "proxy.ts"), "utf8");
+
+    assert.match(prismaSchema, /revokedAt\s+DateTime\?/);
+    assert.match(prismaSchema, /@@index\(\[email, usedAt\]\)/);
+    assert.match(adminActions, /issueStaffInvitation/);
+    assert.match(adminActions, /acceptStaffInvitation/);
+    assert.match(adminActions, /revokeStaffInvitation/);
+    assert.match(proxyCode, /\/portal\/staff-invite/);
+    passed++;
+  }
+
+  // =========================================================================
+  // SUITE 40: Student EnrolmentStatus & Fail-Closed CBT Gate (Phase 2.3 & 4.2)
+  // =========================================================================
+  {
+    const rootDir = path.resolve(__dirname, "../../../..");
+    const regActions = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "studentRegistration.ts"), "utf8");
+    const cbtActions = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "cbt.ts"), "utf8");
+    const cbtExamsActions = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "cbtExams.ts"), "utf8");
+
+    assert.match(regActions, /EXAM_ELIGIBILITY_CHANGED/);
+    assert.match(regActions, /SUSPENDED/);
+    assert.match(cbtActions, /EnrolmentStatus\s*!==\s*"ACTIVE"/);
+    assert.doesNotMatch(
+      cbtExamsActions,
+      /\?\s*await checkStudentTermFeeClearance\([\s\S]*?\)\s*:\s*student\.HasPaidFees/
+    );
+    passed++;
+  }
+
+  // =========================================================================
+  // SUITE 41: Payer Attribution, 80:20 Split & Step-Up Finance Gate (Phase 3)
+  // =========================================================================
+  {
+    const rootDir = path.resolve(__dirname, "../../../..");
+    const paymentsCode = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "payments.ts"), "utf8");
+    const feesUiCode = fs.readFileSync(path.join(rootDir, "src", "app", "portal", "(authenticated)", "fees", "page.tsx"), "utf8");
+    const adminPayUiCode = fs.readFileSync(path.join(rootDir, "src", "app", "portal", "admin", "payments", "PaymentsClient.tsx"), "utf8");
+
+    assert.match(paymentsCode, /payerName/);
+    assert.match(paymentsCode, /payerRelationship/);
+    assert.match(paymentsCode, /paymentPurpose/);
+    assert.match(paymentsCode, /FEE_TRANSACTION_SUBMITTED/);
+    assert.match(paymentsCode, /requireStepUpIfTotpEnabled\(actor\.UserID,\s*"approve payment record"\)/);
+    assert.match(feesUiCode, /Paid By/);
+    assert.match(adminPayUiCode, /Step-Up Verification/);
+
+    const split = allocateTermPaymentKobo({
+      grossPrincipalPaidKobo: BigInt(100_000),
+      targetPortalFeeKobo: BigInt(100_000),
+      alreadyAllocatedProviderKobo: BigInt(0),
+      alreadyAllocatedSchoolPortalKobo: BigInt(0),
+      gatewayFeeKobo: BigInt(0),
+    });
+    assert.equal(split.providerShareKobo, BigInt(80_000));
+    assert.equal(split.schoolPortalShareKobo, BigInt(20_000));
+    passed++;
+  }
+
+  // =========================================================================
+  // SUITE 42: Central WAEC Grading & Immutable ReportCard Snapshot (Phase 5)
+  // =========================================================================
+  {
+    assert.ok(WAEC_GRADE_SCALE_TABLE.length >= 8);
+    assert.match(WAEC_GRADING_LEGEND_TEXT, /A1/);
+    assert.equal(resolveGradeBandsForLevel("Primary 4")[0]?.remark, "Distinction");
+    assert.equal(resolveGradeBandsForLevel("SSS 2")[0]?.remark, "Excellent");
+    assert.equal(remarkForGrade("C5", null, "JSS 1"), "Credit");
+    assert.equal(calculateGradeFromTenths(749, resolveGradeBandsForLevel("SSS 1")).grade, "B2");
+    assert.equal(calculateGradeFromTenths(750, resolveGradeBandsForLevel("SSS 1")).grade, "A1");
+
+    const rootDir = path.resolve(__dirname, "../../../..");
+    const scratchCode = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "scratchCards.ts"), "utf8");
+    const resultsUi = fs.readFileSync(path.join(rootDir, "src", "app", "portal", "(authenticated)", "results", "page.tsx"), "utf8");
+    assert.match(scratchCode, /snapshotIntegrityValid/);
+    assert.match(scratchCode, /subjectRows/);
+    assert.match(resultsUi, /WAEC_GRADING_LEGEND_TEXT/);
+    assert.match(resultsUi, /page-break-inside:\s*avoid/);
+    passed++;
+  }
+
+  // =========================================================================
+  // SUITE 43: Centralized RBAC Matrix & Step-Up Result/Term Gates (Phase 6)
+  // =========================================================================
+  {
+    assert.ok(ROLE_PERMISSION_MATRIX.SUPER_ADMIN.capabilities.includes("MANAGE_SYSTEM"));
+    assert.ok(!ROLE_PERMISSION_MATRIX.STUDENT.capabilities.includes("APPROVE_PAYMENTS"));
+    assert.equal(ROLE_PERMISSION_MATRIX.FORM_MASTER.label, "Class Teacher");
+
+    const rootDir = path.resolve(__dirname, "../../../..");
+    const resultsActions = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "results.ts"), "utf8");
+    const termsActions = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "terms.ts"), "utf8");
+    const scratchActions = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "scratchCards.ts"), "utf8");
+
+    assert.match(resultsActions, /requireStepUpIfTotpEnabled\(actor\.UserID,\s*"publish class broadsheet and report cards"\)/);
+    assert.match(resultsActions, /requireStepUpIfTotpEnabled\(actor\.UserID,\s*"correct student gradebook score"\)/);
+    assert.match(termsActions, /requireStepUpIfTotpEnabled/);
+    assert.match(scratchActions, /create batch of scratch cards/);
+    passed++;
+  }
+
+  // =========================================================================
+  // SUITE 44: Health Console, Cron Drain & Ecosystem Migration Parity (Phase 7-8)
+  // =========================================================================
+  {
+    const rootDir = path.resolve(__dirname, "../../../..");
+    const cronCode = fs.readFileSync(path.join(rootDir, "src", "app", "api", "cron", "cbt-reaper", "route.ts"), "utf8");
+    const healthCode = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "systemHealth.ts"), "utf8");
+    const migrationSql = fs.readFileSync(
+      path.join(rootDir, "prisma", "migrations", "20261130_ecosystem_integration_foundation", "migration.sql"),
+      "utf8"
+    );
+
+    assert.match(cronCode, /processPendingIntegrationEvents/);
+    assert.match(cronCode, /retryFailedNotifications/);
+    assert.match(healthCode, /getIntegrationHealthReport/);
+    assert.match(migrationSql, /CREATE TABLE IF NOT EXISTS "IntegrationEvent"/);
+    assert.match(migrationSql, /CREATE TABLE IF NOT EXISTS "NotificationDelivery"/);
+    assert.match(migrationSql, /CREATE TABLE IF NOT EXISTS "SystemJobRun"/);
+    assert.match(migrationSql, /ON DELETE RESTRICT ON UPDATE CASCADE/);
+    passed++;
+  }
+
+  console.log(`✅ ALL ${passed}/44 SECURITY & FUNCTIONAL REGRESSION TEST SUITES PASSED.`);
 }
 
 runSecurityRegressionSuite().catch((err) => {

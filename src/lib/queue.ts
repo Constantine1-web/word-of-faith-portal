@@ -1,16 +1,25 @@
-import { sendEmail } from './email';
+import { enqueueAndDispatchNotification } from './notifications';
 
-// Simple drop-in replacement for the BullMQ emailQueue.
-// Sends emails directly (inline) so no Redis or worker process is needed.
+// Durable notification queue wrapper backed by NotificationDelivery + inline dispatch
 export const emailQueue = {
-  add: async (_jobName: string, data: { to: string; subject: string; html: string }) => {
-    return await sendEmail(data);
-  }
+  add: async (
+    jobName: string,
+    data: { to: string; subject: string; html: string; scopeKey?: string; eventId?: string }
+  ) => {
+    return await enqueueAndDispatchNotification({
+      eventId: data.eventId || null,
+      templateKey: jobName || 'GENERIC_EMAIL',
+      recipient: data.to,
+      subject: data.subject,
+      html: data.html,
+      scopeKey: data.scopeKey,
+    });
+  },
 };
 
-// Stub for payment queue — no Redis dependency
+// Stub for payment queue — Paystack webhook + Bursar ledger are authoritative
 export const paymentQueue = {
   add: async (_jobName: string, _data: unknown) => {
-    // Extend when a real queue is needed
-  }
+    // Extend only via audited webhook/ledger pipeline
+  },
 };

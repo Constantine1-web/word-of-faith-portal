@@ -6,6 +6,7 @@ import { getTerms } from "@/app/actions/terms";
 import { getActorWardsListAction } from "@/app/actions/payments";
 import { escapeHtml } from "@/lib/html-escape";
 import { formatExamScoreForReport } from "@/lib/hybrid-scoring";
+import { remarkForGrade, WAEC_GRADING_LEGEND_TEXT } from "@/lib/grading";
 import { useSearchParams } from "next/navigation";
 import {
   FiPrinter,
@@ -17,29 +18,12 @@ import {
   FiUsers,
 } from "react-icons/fi";
 
-function deriveRemark(grade: string, existingRemark?: string | null): string {
-  if (existingRemark && existingRemark.trim().length > 0) return existingRemark;
-  switch ((grade || "").toUpperCase()) {
-    case "A":
-    case "A1":
-      return "Distinction / Excellent";
-    case "B":
-    case "B2":
-    case "B3":
-      return "Very Good";
-    case "C":
-    case "C4":
-    case "C5":
-    case "C6":
-      return "Credit";
-    case "D":
-    case "D7":
-    case "E":
-    case "E8":
-      return "Pass";
-    default:
-      return "Needs Improvement";
-  }
+function deriveRemark(
+  grade: string,
+  existingRemark?: string | null,
+  level?: string | null
+): string {
+  return remarkForGrade(grade, existingRemark, level);
 }
 
 function ResultsPageInner() {
@@ -200,7 +184,7 @@ function ResultsPageInner() {
           <td style="text-align: center; font-weight: 800; color: ${
             examFmt.isIncomplete ? "#b45309" : res.Grade === "F" || res.Grade === "F9" ? "#dc2626" : "#15803d"
           };">${gradeCell}</td>
-          <td>${escapeHtml(examFmt.isIncomplete ? "Pending Exam Component" : deriveRemark(res.Grade, res.Remark))}</td>
+          <td>${escapeHtml(examFmt.isIncomplete ? "Pending Exam Component" : deriveRemark(res.Grade, res.Remark, resultData.student?.Class?.Level))}</td>
         </tr>`;
       })
       .join("");
@@ -229,6 +213,9 @@ function ResultsPageInner() {
     const safeAttendance = escapeHtml(attendanceLabel);
     const safeClassTeacherRemark = escapeHtml(formMasterRemark);
     const safePrincipalRemark = escapeHtml(principalRemark);
+    const snapshotVersionLabel = resultData.reportCardSnapshot?.version
+      ? ` • Snapshot v${escapeHtml(String(resultData.reportCardSnapshot.version))}`
+      : "";
 
     win.document.write(`
       <!DOCTYPE html>
@@ -236,6 +223,13 @@ function ResultsPageInner() {
         <head>
           <title>Terminal Report Card - ${safeAdmissionNo}</title>
           <style>
+            @page { size: A4 portrait; margin: 12mm; }
+            @media print {
+              body { padding: 0; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+              .sheet { max-width: 100%; border-width: 1.5px; box-shadow: none; }
+              thead { display: table-header-group; }
+              tr, .traits-grid, .remarks-box, .footer-sigs { page-break-inside: avoid; break-inside: avoid; }
+            }
             body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #0f172a; padding: 24px; background: #fff; }
             .sheet { max-width: 820px; margin: 0 auto; border: 2px solid #0A2540; border-radius: 12px; padding: 28px; }
             .header { text-align: center; border-bottom: 3px double #16a34a; padding-bottom: 14px; margin-bottom: 18px; }
@@ -260,7 +254,7 @@ function ResultsPageInner() {
             <div class="header">
               <h1 class="school-name">Word of Faith Group of Schools</h1>
               <p class="school-motto">Academic Excellence &amp; Godly Character • Official Terminal Report Sheet</p>
-              <span class="badge">${safeTermName} (${safeSessionName})</span>
+              <span class="badge">${safeTermName} (${safeSessionName})${snapshotVersionLabel}</span>
             </div>
             <div class="bio-grid">
               <div class="bio-item"><strong>Student Name</strong>${safeStudentName}</div>
@@ -301,7 +295,7 @@ function ResultsPageInner() {
               <div style="margin-bottom: 0;"><strong>Principal's Official Remark:</strong> ${safePrincipalRemark}</div>
             </div>
             <div style="font-size: 11px; color: #64748b;">
-              <strong>Grading Scale:</strong> A (70–100%: Distinction) • B (60–69%: Very Good) • C (50–59%: Credit) • D/E (40–49%: Pass) • F (0–39%: Fail)
+              <strong>Grading Scale:</strong> ${escapeHtml(WAEC_GRADING_LEGEND_TEXT)}
             </div>
             <div class="footer-sigs">
               <div><strong>Class Teacher's Signature:</strong> Signed &amp; Verified</div>
@@ -498,6 +492,7 @@ function ResultsPageInner() {
                 }}
               >
                 {resultData.term?.TermName || "Active Term"} • {resultData.term?.SessionName || "Current Session"}
+                {resultData.reportCardSnapshot?.version ? ` • Snapshot v${resultData.reportCardSnapshot.version}` : ""}
               </span>
             </div>
 
@@ -614,7 +609,7 @@ function ResultsPageInner() {
                           <td style={{ padding: "0.85rem", fontSize: "0.85rem", color: "var(--color-gray-600)" }}>
                             {examFmt.isIncomplete
                               ? "Pending Exam Component"
-                              : deriveRemark(res.Grade, res.Remark)}
+                              : deriveRemark(res.Grade, res.Remark, resultData.student?.Class?.Level)}
                           </td>
                         </tr>
                       );

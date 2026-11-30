@@ -744,14 +744,21 @@ export async function sendFeePaymentApprovedNotification(params: {
     </div>
   `;
 
-  const results = await Promise.allSettled(
-    uniqueEmails.map((to) => sendEmail({ to, subject, html }))
-  );
-  const sentCount = results.filter(
-    (r) => r.status === "fulfilled" && r.value?.success
-  ).length;
-  return { sentCount };
+  const { dispatchTrackedEmailBatch } = await import("./notifications");
+  return await dispatchTrackedEmailBatch({
+    templateKey: "FEE_PAYMENT_APPROVED",
+    scopeKey: `fee-approved:${params.reference}`,
+    recipients: uniqueEmails,
+    subject,
+    html,
+    metadata: {
+      admissionNo: params.admissionNo,
+      reference: params.reference,
+      amountPaidNaira: params.amountPaidNaira,
+    },
+  });
 }
+
 
 /**
  * Dispatches an official email alert when a Bursar rejects a submitted bank teller or reverses a payment.
@@ -811,14 +818,21 @@ export async function sendFeePaymentRejectedNotification(params: {
     </div>
   `;
 
-  const results = await Promise.allSettled(
-    uniqueEmails.map((to) => sendEmail({ to, subject, html }))
-  );
-  const sentCount = results.filter(
-    (r) => r.status === "fulfilled" && r.value?.success
-  ).length;
-  return { sentCount };
+  const { dispatchTrackedEmailBatch } = await import("./notifications");
+  return await dispatchTrackedEmailBatch({
+    templateKey: "FEE_PAYMENT_REJECTED",
+    scopeKey: `fee-rejected:${params.reference}:${params.reason.slice(0, 32)}`,
+    recipients: uniqueEmails,
+    subject,
+    html,
+    metadata: {
+      admissionNo: params.admissionNo,
+      reference: params.reference,
+      amountPaidNaira: params.amountPaidNaira,
+    },
+  });
 }
+
 
 /**
  * Dispatches an official Terminal Result Publication Email when the Principal
@@ -878,13 +892,147 @@ export async function sendResultPublishedNotification(params: {
     </div>
   `;
 
-  const results = await Promise.allSettled(
-    uniqueEmails.map((to) => sendEmail({ to, subject, html }))
-  );
-  const sentCount = results.filter(
-    (r) => r.status === "fulfilled" && r.value?.success
-  ).length;
-  return { sentCount };
+  const { dispatchTrackedEmailBatch } = await import("./notifications");
+  return await dispatchTrackedEmailBatch({
+    templateKey: "RESULTS_PUBLISHED",
+    scopeKey: `results-published:${params.admissionNo}:${termFull}`,
+    recipients: uniqueEmails,
+    subject,
+    html,
+    metadata: {
+      admissionNo: params.admissionNo,
+      className: params.className,
+      termFull,
+    },
+  });
 }
+
+/**
+ * Builds and returns the official HTML + subject for an instant Fee Transaction / Teller Submission alert
+ * (dispatched immediately upon bank teller upload or payment initiation to Bursar + guardian/student).
+ */
+export function buildFeeTransactionSubmittedEmail(params: {
+  audience: "BURSAR" | "GUARDIAN";
+  studentName: string;
+  admissionNo: string;
+  className?: string | null;
+  termLabel: string;
+  reference: string;
+  amountNaira: number;
+  channel: string;
+  payerName: string;
+  payerRelationship: string;
+  payerPhone?: string | null;
+  paymentPurpose: string;
+  bankName?: string | null;
+  tellerNumber?: string | null;
+}): { subject: string; html: string } {
+  const safeStudent = escapeHtml(params.studentName || "Student");
+  const safeAdmission = escapeHtml(params.admissionNo || "N/A");
+  const safeClass = escapeHtml(params.className || "Student Class");
+  const safeTerm = escapeHtml(params.termLabel || "Current Academic Term");
+  const safeRef = escapeHtml(params.reference || "PENDING");
+  const safeChannel = escapeHtml(params.channel || "BANK_TELLER");
+  const safePayerName = escapeHtml(params.payerName || "Parent / Guardian");
+  const safeRel = escapeHtml(params.payerRelationship || "Parent");
+  const safePhone = escapeHtml(params.payerPhone || "Not supplied");
+  const safePurpose = escapeHtml(params.paymentPurpose || "Term Tuition & Levies");
+  const safeBank = escapeHtml([params.bankName, params.tellerNumber].filter(Boolean).join(" · ") || "Portal Submission");
+  const formattedAmount = `₦${Number(params.amountNaira || 0).toLocaleString()}`;
+  const baseUrl = (process.env.NEXTAUTH_URL || process.env.NEXT_PUBLIC_APP_URL || "https://wofs.vercel.app").replace(/\/$/, "");
+  const targetUrl =
+    params.audience === "BURSAR" ? `${baseUrl}/portal/admin/payments` : `${baseUrl}/portal/fees`;
+  const safeTargetUrl = escapeHtml(targetUrl);
+
+  const subject =
+    params.audience === "BURSAR"
+      ? `[Bursary Action Required] Fee Receipt Submitted — ${params.studentName} (${formattedAmount})`
+      : `Fee Submission Received (Pending Bursary Review) — ${params.studentName}`;
+
+  const intro =
+    params.audience === "BURSAR"
+      ? "A new school fee transaction / teller receipt has been submitted and requires Bursary verification before fee clearance is granted:"
+      : "We received a fee transaction submission on your child's portal account. Please note that clearance stays <strong>Pending</strong> until verified and approved by the Bursar:";
+
+  const ctaLabel =
+    params.audience === "BURSAR" ? "Review in Bursary Queue" : "Track Payment Status";
+
+  const html = `
+    <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; background: #ffffff;">
+      <div style="background: linear-gradient(135deg, #0a2540 0%, #14532d 100%); color: #ffffff; padding: 24px 28px; border-bottom: 4px solid #D4AF37;">
+        <h2 style="margin: 0; font-size: 20px;">Word of Faith Group of Schools</h2>
+        <p style="margin: 4px 0 0; font-size: 13px; color: #fde68a;">Bursary &amp; Transaction Detection Alert</p>
+      </div>
+      <div style="padding: 28px; color: #1f2937; line-height: 1.6;">
+        <p style="margin-top: 0;">${intro}</p>
+        <div style="background: #f8fafc; border-left: 4px solid #0a2540; padding: 16px 18px; border-radius: 6px; margin: 20px 0; font-size: 14px;">
+          <div style="margin-bottom: 6px;"><strong>Student Name:</strong> ${safeStudent} (${safeClass})</div>
+          <div style="margin-bottom: 6px;"><strong>WOFS Student ID:</strong> <span style="font-family: monospace; font-weight: bold;">${safeAdmission}</span></div>
+          <div style="margin-bottom: 6px;"><strong>Academic Term:</strong> ${safeTerm}</div>
+          <div style="margin-bottom: 6px;"><strong>Tracking Reference:</strong> <span style="font-family: monospace;">${safeRef}</span></div>
+          <div style="margin-bottom: 6px;"><strong>Submitted Amount:</strong> <strong style="color: #14532d;">${escapeHtml(formattedAmount)}</strong> (${safeChannel})</div>
+          <div style="margin-bottom: 6px;"><strong>Paid By:</strong> ${safePayerName} (${safeRel}) · Tel: ${safePhone}</div>
+          <div style="margin-bottom: 6px;"><strong>Payment Purpose:</strong> ${safePurpose}</div>
+          <div><strong>Bank / Channel Details:</strong> ${safeBank}</div>
+        </div>
+        <p style="margin: 22px 0;">
+          <a href="${safeTargetUrl}" style="background: #0a2540; color: #ffffff; text-decoration: none; padding: 12px 20px; border-radius: 8px; font-weight: bold; display: inline-block;">
+            ${ctaLabel}
+          </a>
+        </p>
+        <p style="margin-bottom: 0; font-size: 13px; color: #475569;">Word of Faith Group of Schools Portal Automated Finance Monitor</p>
+      </div>
+    </div>
+  `;
+
+  return { subject, html };
+}
+
+/**
+ * Builds the Administrator-Issued Single-Use Staff Invitation email (never contains plaintext passwords).
+ */
+export function buildStaffInvitationEmail(params: {
+  recipientName?: string | null;
+  roleLabel: string;
+  inviteUrl: string;
+  expiresAt: Date;
+  invitedByEmail: string;
+}): { subject: string; html: string } {
+  const safeName = escapeHtml(params.recipientName || "Colleague");
+  const safeRole = escapeHtml(params.roleLabel);
+  const safeUrl = escapeHtml(params.inviteUrl);
+  const safeInviter = escapeHtml(params.invitedByEmail);
+  const safeExpiry = escapeHtml(
+    params.expiresAt.toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" })
+  );
+
+  const subject = `Staff Portal Invitation (${params.roleLabel}) — Word of Faith Schools`;
+  const html = `
+    <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; background: #ffffff;">
+      <div style="background: linear-gradient(135deg, #0a2540 0%, #14532d 100%); color: #ffffff; padding: 24px 28px; border-bottom: 4px solid #D4AF37;">
+        <h2 style="margin: 0; font-size: 20px;">Word of Faith Group of Schools</h2>
+        <p style="margin: 4px 0 0; font-size: 13px; color: #d1fae5;">Official Staff Governance &amp; Account Activation</p>
+      </div>
+      <div style="padding: 28px; color: #1f2937; line-height: 1.6;">
+        <p style="margin-top: 0;">Dear ${safeName},</p>
+        <p>You have been invited by <strong>${safeInviter}</strong> to activate your official staff portal account with the designated role of <strong>${safeRole}</strong>.</p>
+        <div style="background: #f8fafc; border-left: 4px solid #14532d; padding: 16px 18px; border-radius: 6px; margin: 20px 0; font-size: 14px;">
+          <div style="margin-bottom: 6px;"><strong>Assigned Role:</strong> ${safeRole}</div>
+          <div><strong>Invitation Expires:</strong> ${safeExpiry} (Single-Use Link)</div>
+        </div>
+        <p>Click below to verify your email address and set your own strong password:</p>
+        <p style="margin: 24px 0;">
+          <a href="${safeUrl}" style="background: #14532d; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 8px; font-weight: bold; display: inline-block;">
+            Accept Staff Invitation &amp; Set Password
+          </a>
+        </p>
+        <p style="font-size: 12.5px; color: #475569;">This invitation is strictly bound to your email address and expires automatically after first use or at the deadline above.</p>
+      </div>
+    </div>
+  `;
+
+  return { subject, html };
+}
+
 
 

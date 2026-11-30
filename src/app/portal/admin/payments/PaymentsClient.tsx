@@ -12,6 +12,7 @@ import {
   waiveStudentSchoolFees,
   markProviderRemittanceSettled,
 } from "@/app/actions/payments";
+import { verifyStepUpTotpAction } from "@/app/actions/admin";
 import type { ReversalScope } from "@/lib/fee-split";
 import {
   FiCheck,
@@ -75,7 +76,15 @@ export default function PaymentsClient({
   const [success, setSuccess] = useState("");
 
   // Accessible Confirmation / Reason Modals (replaces browser native prompt/confirm)
-  const [confirmApproveTarget, setConfirmApproveTarget] = useState<{ id: number; studentName: string } | null>(null);
+  const [confirmApproveTarget, setConfirmApproveTarget] = useState<{
+    id: number;
+    studentName: string;
+    payerName?: string | null;
+    payerRelationship?: string | null;
+    payerPhone?: string | null;
+    paymentPurpose?: string | null;
+    amountPaid?: number;
+  } | null>(null);
   const [rejectModalTarget, setRejectModalTarget] = useState<{
     id: number;
     studentName: string;
@@ -106,6 +115,15 @@ export default function PaymentsClient({
 
   // Receipt Preview Modal
   const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
+  const [previewPaymentRecord, setPreviewPaymentRecord] = useState<any | null>(null);
+
+  // Step-Up 2FA Modal (Phase 6.2)
+  const [stepUpPrompt, setStepUpPrompt] = useState<{
+    actionLabel: string;
+    retry: () => Promise<void>;
+  } | null>(null);
+  const [stepUpInputCode, setStepUpInputCode] = useState("");
+  const [stepUpSubmitting, setStepUpSubmitting] = useState(false);
 
   const ledgerEligiblePayments = payments.filter((p) => {
     const s = String(p.Status || "").toUpperCase();
@@ -183,6 +201,10 @@ export default function PaymentsClient({
       "Student Name",
       "WOFS Student ID",
       "Class",
+      "Paid By",
+      "Payer Relationship",
+      "Payer Phone",
+      "Payment Purpose",
       "Status",
       "Principal Paid (NGN)",
       "School Tuition & Levies (100% School NGN)",
@@ -212,6 +234,10 @@ export default function PaymentsClient({
         sanitizeCsv(p.Student?.PreferredName || "Student"),
         sanitizeCsv(p.Student?.AdmissionNo || ""),
         sanitizeCsv(p.Student?.Class?.ClassName || ""),
+        sanitizeCsv(p.payerName || ""),
+        sanitizeCsv(p.payerRelationship || ""),
+        sanitizeCsv(p.payerPhone || ""),
+        sanitizeCsv(p.paymentPurpose || "Term Tuition & Levies"),
         sanitizeCsv(p.Status),
         Number(a.principalNaira ?? p.AmountPaid ?? 0),
         Number(a.schoolChargesShareNaira ?? a.schoolShareNaira ?? 0),
@@ -250,20 +276,54 @@ export default function PaymentsClient({
     }
   };
 
+  const handleStepUpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stepUpPrompt) return;
+    setStepUpSubmitting(true);
+    setError("");
+    const ver = await verifyStepUpTotpAction(stepUpInputCode, stepUpPrompt.actionLabel);
+    if (ver.success) {
+      const retryFn = stepUpPrompt.retry;
+      setStepUpPrompt(null);
+      setStepUpInputCode("");
+      await retryFn();
+    } else {
+      setError(ver.error || "Invalid 2FA Authenticator code.");
+    }
+    setStepUpSubmitting(false);
+  };
+
   const executeApprove = async () => {
     if (!confirmApproveTarget) return;
     setLoading(true);
     setError("");
     setSuccess("");
 
+    const snapshotTarget = { ...confirmApproveTarget };
     const res = await approvePaymentRecord(confirmApproveTarget.id);
-    const targetName = confirmApproveTarget.studentName;
-    setConfirmApproveTarget(null);
 
     if (res.success) {
+      setConfirmApproveTarget(null);
       await refreshList();
-      setSuccess(`Payment for ${targetName} approved, ledger credited, and clearance synced!`);
+      setSuccess(`Payment for ${snapshotTarget.studentName} approved, ledger credited, and clearance synced!`);
+    } else if (res.error?.startsWith("STEP_UP_2FA_REQUIRED")) {
+      setStepUpPrompt({
+        actionLabel: "approve payment record",
+        retry: async () => {
+          setLoading(true);
+          const retryRes = await approvePaymentRecord(snapshotTarget.id);
+          setConfirmApproveTarget(null);
+          if (retryRes.success) {
+            await refreshList();
+            setSuccess(`Payment for ${snapshotTarget.studentName} approved, ledger credited, and clearance synced!`);
+          } else {
+            setError(retryRes.error || "Failed to approve payment");
+          }
+          setLoading(false);
+        },
+      });
     } else {
+      setConfirmApproveTarget(null);
       setError(res.error || "Failed to approve payment");
     }
     setLoading(false);
@@ -276,6 +336,7 @@ export default function PaymentsClient({
     setError("");
     setSuccess("");
 
+    const snapshotReject = { ...rejectModalTarget };
     const isApprovedTarget = Boolean(rejectModalTarget.isApproved);
     const res = isApprovedTarget
       ? await reverseApprovedPaymentRecord({
@@ -284,17 +345,37 @@ export default function PaymentsClient({
           reason: rejectReason,
         })
       : await rejectPaymentRecord(rejectModalTarget.id, rejectReason);
-    const targetName = rejectModalTarget.studentName;
-    setRejectModalTarget(null);
 
     if (res.success) {
+      setRejectModalTarget(null);
       await refreshList();
       setSuccess(
         isApprovedTarget
-          ? `Recorded ${reversalScope} reversal in AllocationLedger for ${targetName}.`
-          : `Payment for ${targetName} rejected.`
+          ? `Recorded ${reversalScope} reversal in AllocationLedger for ${snapshotReject.studentName}.`
+          : `Payment for ${snapshotReject.studentName} rejected.`
       );
+    } else if (res.error?.startsWith("STEP_UP_2FA_REQUIRED")) {
+      setStepUpPrompt({
+        actionLabel: "reverse approved payment record",
+        retry: async () => {
+          setLoading(true);
+          const retryRes = await reverseApprovedPaymentRecord({
+            paymentId: snapshotReject.id,
+            scope: reversalScope,
+            reason: rejectReason,
+          });
+          setRejectModalTarget(null);
+          if (retryRes.success) {
+            await refreshList();
+            setSuccess(`Recorded ${reversalScope} reversal in AllocationLedger for ${snapshotReject.studentName}.`);
+          } else {
+            setError(retryRes.error || "Failed to reverse payment");
+          }
+          setLoading(false);
+        },
+      });
     } else {
+      setRejectModalTarget(null);
       setError(res.error || "Failed to update payment status");
     }
     setLoading(false);
@@ -403,14 +484,28 @@ export default function PaymentsClient({
   const handleMarkRemitted = async () => {
     if (reconciliation.unremittedLedgerIds.length === 0) return;
     setLoading(true);
-    const res = await markProviderRemittanceSettled(
-      reconciliation.unremittedLedgerIds,
-      `Remittance confirmed by Bursar (${reconciliation.unremittedLedgerIds.length} entries)`
-    );
+    const ledgerIdsSnapshot = [...reconciliation.unremittedLedgerIds];
+    const note = `Remittance confirmed by Bursar (${ledgerIdsSnapshot.length} entries)`;
+    const res = await markProviderRemittanceSettled(ledgerIdsSnapshot, note);
     setLoading(false);
     if (res.success) {
       await refreshList();
       setSuccess(`Marked ${res.count} Portal/ICT Fee ledger entries as remitted.`);
+    } else if (res.error?.startsWith("STEP_UP_2FA_REQUIRED")) {
+      setStepUpPrompt({
+        actionLabel: "mark provider remittance settled",
+        retry: async () => {
+          setLoading(true);
+          const retryRes = await markProviderRemittanceSettled(ledgerIdsSnapshot, note);
+          setLoading(false);
+          if (retryRes.success) {
+            await refreshList();
+            setSuccess(`Marked ${retryRes.count} Portal/ICT Fee ledger entries as remitted.`);
+          } else {
+            setError(retryRes.error || "Failed to record remittance.");
+          }
+        },
+      });
     } else {
       setError(res.error || "Failed to record remittance.");
     }
@@ -846,6 +941,13 @@ export default function PaymentsClient({
                       <div style={{ color: "var(--color-gray-500)", fontSize: "0.8rem" }}>
                         {p.Channel || "BANK_TELLER"} · {p.Term ? `${p.Term.SessionName} (${p.Term.TermName})` : "General"}
                       </div>
+                      {(p.payerName || p.paymentPurpose) && (
+                        <div style={{ marginTop: "0.3rem", fontSize: "0.76rem", color: "var(--text-secondary)", background: "var(--bg-elevated)", padding: "0.25rem 0.5rem", borderRadius: "var(--radius-sm)", border: "1px solid var(--border-primary)", display: "inline-block" }}>
+                          <strong>Paid By:</strong> {p.payerName || "Guardian"}{p.payerRelationship ? ` (${p.payerRelationship})` : ""}
+                          {p.payerPhone ? ` · ${p.payerPhone}` : ""}
+                          {p.paymentPurpose ? ` · Purpose: ${p.paymentPurpose}` : ""}
+                        </div>
+                      )}
                     </td>
 
                     <td data-label="Amount" style={{ padding: "1rem" }}>
@@ -864,7 +966,10 @@ export default function PaymentsClient({
                       </div>
                       {p.ReceiptUrl ? (
                         <button
-                          onClick={() => setPreviewReceiptUrl(p.ReceiptUrl)}
+                          onClick={() => {
+                            setPreviewReceiptUrl(p.ReceiptUrl);
+                            setPreviewPaymentRecord(p);
+                          }}
                           className="btn"
                           style={{ padding: "0.2rem 0.5rem", fontSize: "0.75rem", background: "var(--status-info-bg)", color: "var(--status-info-text)", border: "1px solid var(--status-info-border)", display: "inline-flex", alignItems: "center", gap: "0.25rem" }}
                         >
@@ -898,6 +1003,11 @@ export default function PaymentsClient({
                               setConfirmApproveTarget({
                                 id: p.PaymentID,
                                 studentName: p.Student?.PreferredName || p.Student?.AdmissionNo || "Student",
+                                payerName: p.payerName,
+                                payerRelationship: p.payerRelationship,
+                                payerPhone: p.payerPhone,
+                                paymentPurpose: p.paymentPurpose,
+                                amountPaid: Number(a.principalNaira ?? p.AmountPaid ?? 0),
                               })
                             }
                             disabled={loading}
@@ -944,6 +1054,16 @@ export default function PaymentsClient({
             <p style={{ color: "var(--text-secondary)", fontSize: "0.92rem", lineHeight: 1.5 }}>
               Approve fee payment for <strong>{confirmApproveTarget.studentName}</strong>? This records an immutable credit in the ₦1,000 Portal Fee (₦800 Provider / ₦200 School) + 100% Tuition ledger and updates active-term fee clearance.
             </p>
+            {(confirmApproveTarget.payerName || confirmApproveTarget.paymentPurpose) && (
+              <div style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-primary)", borderRadius: "var(--radius-md)", padding: "0.75rem", fontSize: "0.84rem", marginTop: "0.75rem", display: "grid", gap: "0.25rem" }}>
+                <div><strong>Paid By:</strong> {confirmApproveTarget.payerName || "Guardian"}{confirmApproveTarget.payerRelationship ? ` (${confirmApproveTarget.payerRelationship})` : ""}</div>
+                {confirmApproveTarget.payerPhone && <div><strong>Payer Phone:</strong> {confirmApproveTarget.payerPhone}</div>}
+                <div><strong>Purpose:</strong> {confirmApproveTarget.paymentPurpose || "Term Tuition & Levies"}</div>
+                {typeof confirmApproveTarget.amountPaid === "number" && (
+                  <div><strong>Amount:</strong> ₦{confirmApproveTarget.amountPaid.toLocaleString()}</div>
+                )}
+              </div>
+            )}
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.65rem", marginTop: "1.25rem" }}>
               <button type="button" onClick={() => setConfirmApproveTarget(null)} className="btn btn-outline">Cancel</button>
               <button type="button" onClick={executeApprove} disabled={loading} className="btn btn-primary">
@@ -1106,11 +1226,26 @@ export default function PaymentsClient({
                 <a href={previewReceiptUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: "0.85rem", color: "var(--brand-primary)", textDecoration: "underline" }}>
                   Open / Download File
                 </a>
-                <button onClick={() => setPreviewReceiptUrl(null)} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-primary)" }}>
+                <button
+                  onClick={() => {
+                    setPreviewReceiptUrl(null);
+                    setPreviewPaymentRecord(null);
+                  }}
+                  style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-primary)" }}
+                >
                   <FiX size={20} />
                 </button>
               </div>
             </div>
+
+            {previewPaymentRecord && (
+              <div style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-primary)", borderRadius: "var(--radius-sm)", padding: "0.7rem 0.9rem", marginBottom: "0.9rem", fontSize: "0.83rem", display: "flex", flexWrap: "wrap", gap: "0.85rem" }}>
+                <span><strong>Ref:</strong> {previewPaymentRecord.Reference}</span>
+                <span><strong>Paid By:</strong> {previewPaymentRecord.payerName || "Not specified"}{previewPaymentRecord.payerRelationship ? ` (${previewPaymentRecord.payerRelationship})` : ""}</span>
+                {previewPaymentRecord.payerPhone && <span><strong>Phone:</strong> {previewPaymentRecord.payerPhone}</span>}
+                <span><strong>Purpose:</strong> {previewPaymentRecord.paymentPurpose || "Term Tuition & Levies"}</span>
+              </div>
+            )}
 
             <iframe
               src={previewReceiptUrl}
@@ -1118,6 +1253,49 @@ export default function PaymentsClient({
               style={{ width: "100%", height: "500px", border: "1px solid var(--color-gray-300)", borderRadius: "var(--radius-md)", background: "#ffffff" }}
             />
           </div>
+        </div>
+      )}
+
+      {/* Step-Up 2FA Modal (Phase 6.2) */}
+      {stepUpPrompt && (
+        <div className="portal-modal-overlay">
+          <form
+            onSubmit={handleStepUpSubmit}
+            className="portal-modal-card"
+            style={{ padding: "1.5rem", maxWidth: "420px", display: "grid", gap: "0.9rem" }}
+          >
+            <h3 style={{ margin: 0, color: "var(--text-heading)" }}>2FA Step-Up Verification</h3>
+            <p style={{ margin: 0, fontSize: "0.86rem", color: "var(--text-secondary)" }}>
+              Enter your 6-digit Authenticator code to authorize: <strong>{stepUpPrompt.actionLabel}</strong>.
+            </p>
+            <div>
+              <label className="form-label">Authenticator Code *</label>
+              <input
+                className="form-input"
+                placeholder="123456"
+                value={stepUpInputCode}
+                onChange={(e) => setStepUpInputCode(e.target.value)}
+                maxLength={12}
+                autoFocus
+                required
+              />
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.65rem" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setStepUpPrompt(null);
+                  setStepUpInputCode("");
+                }}
+                className="btn btn-outline"
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={stepUpSubmitting} className="btn btn-primary">
+                {stepUpSubmitting ? "Verifying..." : "Verify & Continue"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

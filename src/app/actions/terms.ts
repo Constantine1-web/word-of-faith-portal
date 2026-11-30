@@ -3,6 +3,8 @@
 import prisma from "@/lib/db";
 import { revalidatePath } from "next/cache";
 import { requireActiveUser, requireCapability, writeAuditLog } from "@/lib/authz";
+import { requireStepUpIfTotpEnabled } from "@/lib/security";
+import { recordIntegrationEvent } from "@/lib/outbox";
 import { getStudentTermBillingSummary } from "@/lib/payment-ledger";
 
 async function requireStructureManager() {
@@ -154,21 +156,40 @@ export async function setActiveTerm(termId: number) {
 }
 
 export async function toggleTermLock(termId: number, isLocked: boolean) {
-  const actor = await requireCapability("FREEZE_TERM");
-
   try {
-    const updated = await prisma.academic_Term.update({
-      where: { TermID: termId },
-      data: { IsLocked: isLocked },
-    });
+    const actor = await requireCapability("FREEZE_TERM");
+    await requireStepUpIfTotpEnabled(
+      actor.UserID,
+      isLocked ? "freeze academic term" : "unfreeze academic term"
+    );
 
-    await writeAuditLog({
-      actorUserId: actor.UserID,
-      actorRoles: Array.from(actor.roles).join(","),
-      action: isLocked ? "TERM_FREEZE" : "TERM_UNFREEZE",
-      targetTable: "Academic_Term",
-      targetId: String(termId),
-      afterState: { isLocked: updated.IsLocked },
+    const updated = await prisma.$transaction(async (tx) => {
+      const term = await tx.academic_Term.update({
+        where: { TermID: termId },
+        data: { IsLocked: isLocked },
+      });
+
+      await writeAuditLog({
+        tx,
+        actorId: actor.UserID,
+        actorRoles: Array.from(actor.roles).join(","),
+        action: isLocked ? "TERM_FREEZE" : "TERM_UNFREEZE",
+        targetTable: "Academic_Term",
+        targetId: String(termId),
+        afterState: { isLocked: term.IsLocked },
+      });
+
+      await recordIntegrationEvent(tx, {
+        eventType: "TERM_LOCK_UPDATED",
+        aggregateType: "Academic_Term",
+        aggregateId: String(termId),
+        idempotencyKey: `TERM_LOCK_UPDATED:${termId}:${isLocked ? "LOCKED" : "OPEN"}:${Date.now()}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: { termId, isLocked: term.IsLocked, sessionName: term.SessionName, termName: term.TermName },
+      });
+
+      return term;
     });
 
     revalidatePath("/portal/admin/terms");

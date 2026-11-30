@@ -106,6 +106,8 @@ export default function Navbar() {
   const isPortal = pathname?.startsWith('/portal/') && 
                    !pathname.includes('/login') && 
                    !pathname.includes('/register') &&
+                   !pathname.includes('/staff-invite') &&
+                   !pathname.includes('/reset-password') &&
                    !pathname.includes('/forgot-password');
 
   // On portal pages the (left) hamburger toggles the page's sidebar; if the page has

@@ -11,8 +11,10 @@ import {
   computeBroadsheetRankings,
   WAEC_SECONDARY_BANDS,
   PRIMARY_BANDS,
+  resolveGradeBandsForLevel,
   type GradeBandRule,
 } from "@/lib/grading";
+import { recordIntegrationEvent } from "@/lib/outbox";
 import { z } from "zod";
 import {
   requireActiveUser,
@@ -918,6 +920,23 @@ async function upsertSheetScoresInternal(params: {
       }
     }
 
+    if (params.source !== "ADMIN_CORRECTION") {
+      const broadsheetLock = await tx.classBroadsheet.findUnique({
+        where: {
+          classArmId_termId: { classArmId: validData.classId, termId: validData.termId },
+        },
+        select: { status: true },
+      });
+      if (
+        broadsheetLock &&
+        ["SIGNED_OFF", "PRINCIPAL_SIGNED_OFF", "PUBLISHED", "LOCKED"].includes(broadsheetLock.status)
+      ) {
+        throw new Error(
+          `Class broadsheet is ${broadsheetLock.status}. Use audited Admin Score Correction after formal approval.`
+        );
+      }
+    }
+
     const bands = await resolveSheetGradeBands(tx, existingSubmission?.ScaleID, cls?.Level);
     const examConfigRow = await tx.subjectExamConfig.findUnique({
       where: {
@@ -1262,6 +1281,27 @@ export async function saveSubjectScoresBatch(data: {
       source: "GRID",
     });
 
+    const hasTheoryUpdate = data.scores.some(
+      (s) => s.examTheoryScore !== undefined && s.examTheoryScore !== null
+    );
+    if (hasTheoryUpdate) {
+      await recordIntegrationEvent(prisma, {
+        eventType: "THEORY_SCORES_SUBMITTED",
+        aggregateType: "Subject_Submission",
+        aggregateId: `${data.classId}:${data.subjectId}:${data.termId}`,
+        idempotencyKey: `THEORY_SCORES_SUBMITTED:${data.classId}:${data.subjectId}:${data.termId}:${Date.now()}`,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          classId: data.classId,
+          subjectId: data.subjectId,
+          termId: data.termId,
+          updatedCount: data.scores.filter(
+            (s) => s.examTheoryScore !== undefined && s.examTheoryScore !== null
+          ).length,
+        },
+      }).catch(() => null);
+    }
+
     revalidatePath("/portal/dashboard");
     revalidatePath("/portal/teacher");
     return {
@@ -1292,6 +1332,8 @@ export async function adminCorrectScore(data: {
   reason: string;
 }) {
   try {
+    const actor = await requireCapability("CORRECT_SCORES");
+    await requireStepUpIfTotpEnabled(actor.UserID, "correct student gradebook score");
     await upsertSheetScoresInternal({
       subjectId: data.subjectId,
       classId: data.classId,
@@ -2021,6 +2063,7 @@ export async function requestSubjectSheetUnlock(
 export async function approveSubjectSheetUnlock(submissionId: number, approvalNote: string) {
   try {
     const actor = await requireCapability("UNLOCK_SHEETS");
+    await requireStepUpIfTotpEnabled(actor.UserID, "approve subject sheet unlock");
 
     if (!approvalNote || approvalNote.trim().length < 5) {
       return {
@@ -2525,6 +2568,16 @@ export async function signOffClassBroadsheetAction(
         newValue: { classId, termId, principalNote: note },
       });
 
+      await recordIntegrationEvent(tx, {
+        eventType: "BROADSHEET_APPROVED",
+        aggregateType: "ClassBroadsheet",
+        aggregateId: String(upserted.id),
+        idempotencyKey: `BROADSHEET_APPROVED:${classId}:${termId}:${upserted.computeVersion}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: { classId, termId, principalNote: note },
+      });
+
       return upserted;
     });
 
@@ -2546,6 +2599,7 @@ export async function publishClassBroadsheetAction(
 ) {
   try {
     const actor = await requireCapability("PUBLISH_RESULTS");
+    await requireStepUpIfTotpEnabled(actor.UserID, "publish class broadsheet and report cards");
     const bsRes = await getClassBroadsheet(classId, termId);
     if (!bsRes.success || !bsRes.studentSummaries) {
       return { success: false, error: bsRes.error || "Failed to load class broadsheet for publishing." };
@@ -2554,6 +2608,24 @@ export async function publishClassBroadsheetAction(
     let publishedCount = 0;
 
     await prisma.$transaction(async (tx) => {
+      const studentIds = bsRes.studentSummaries.map((st: any) => st.studentId);
+      const rawResults = studentIds.length
+        ? await tx.result.findMany({
+            where: {
+              StudentID: { in: studentIds },
+              TermID: Number(termId),
+            },
+            include: { Subject: true },
+            orderBy: { Subject: { SubjectName: "asc" } },
+          })
+        : [];
+      const resultsByStudent = new Map<number, typeof rawResults>();
+      for (const r of rawResults) {
+        const list = resultsByStudent.get(r.StudentID) || [];
+        list.push(r);
+        resultsByStudent.set(r.StudentID, list);
+      }
+
       for (const st of bsRes.studentSummaries) {
         const currentActive = await tx.reportCard.findFirst({
           where: {
@@ -2576,11 +2648,30 @@ export async function publishClassBroadsheetAction(
           });
         }
 
+        const stResults = resultsByStudent.get(st.studentId) || [];
+        const subjectRows = stResults.map((r) => ({
+          ResultID: r.ResultID,
+          SubjectID: r.SubjectID,
+          Subject: r.Subject ? { SubjectID: r.Subject.SubjectID, SubjectName: r.Subject.SubjectName } : null,
+          CAScore: r.CAScore,
+          ExamScore: r.ExamScore,
+          ExamCbtTenths: r.ExamCbtTenths,
+          ExamTheoryTenths: r.ExamTheoryTenths,
+          ExamCbtMaxTenths: r.ExamCbtMaxTenths,
+          ExamTheoryMaxTenths: r.ExamTheoryMaxTenths,
+          ExamResultStatus: r.ExamResultStatus,
+          TotalScore: r.TotalScore,
+          Grade: r.Grade,
+          Remark: r.Remark,
+          Status: r.Status || "ENTERED",
+        }));
+
         const snapshotPayload = {
           studentId: st.studentId,
           admissionNo: st.admissionNo,
           studentName: st.name,
           className: bsRes.classData.ClassName,
+          classLevel: bsRes.classData.Level || "Secondary",
           termName: bsRes.term?.TermName,
           sessionName: bsRes.term?.SessionName,
           version: nextVersion,
@@ -2588,6 +2679,7 @@ export async function publishClassBroadsheetAction(
           average: st.average,
           position: st.position,
           scores: st.scoreMap,
+          subjectRows,
           formMasterRemark: st.report?.FormMasterRemark || "Good conduct and effort.",
           principalRemark:
             bsRes.broadsheetState?.principalNote ||
@@ -2601,7 +2693,7 @@ export async function publishClassBroadsheetAction(
           .update(JSON.stringify(snapshotPayload))
           .digest("hex");
 
-        await tx.reportCard.create({
+        const createdCard = await tx.reportCard.create({
           data: {
             studentId: st.studentId,
             termId: Number(termId),
@@ -2611,6 +2703,22 @@ export async function publishClassBroadsheetAction(
             publishedAt: new Date(),
             publishedById: actor.UserID,
             changeReason: nextVersion > 1 ? changeReason || "Updated publication" : null,
+          },
+        });
+
+        await recordIntegrationEvent(tx, {
+          eventType: "REPORT_CARD_GENERATED",
+          aggregateType: "ReportCard",
+          aggregateId: createdCard.id,
+          idempotencyKey: `REPORT_CARD_GENERATED:${st.studentId}:${termId}:v${nextVersion}`,
+          actorUserId: actor.UserID,
+          processImmediatelyAsProcessed: true,
+          payloadJson: {
+            reportCardId: createdCard.id,
+            studentId: st.studentId,
+            termId: Number(termId),
+            version: nextVersion,
+            dataSha256,
           },
         });
 
@@ -2669,6 +2777,16 @@ export async function publishClassBroadsheetAction(
         entityId: bs.id,
         reason: changeReason,
         newValue: { classId, termId, publishedCount },
+      });
+
+      await recordIntegrationEvent(tx, {
+        eventType: "RESULTS_PUBLISHED",
+        aggregateType: "ClassBroadsheet",
+        aggregateId: String(bs.id),
+        idempotencyKey: `RESULTS_PUBLISHED:${classId}:${termId}:${bs.computeVersion}:${Date.now()}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: { classId, termId, publishedCount, className: bsRes.classData.ClassName },
       });
     });
 
@@ -2883,7 +3001,10 @@ export async function uploadBulkResults(csvData: string) {
         continue;
       }
 
-      const student = await prisma.student.findUnique({ where: { AdmissionNo: admissionNo } });
+      const student = await prisma.student.findUnique({
+        where: { AdmissionNo: admissionNo },
+        include: { Class: { select: { Level: true } } },
+      });
       if (!student) {
         errors.push(`Row ${i + 1}: Student ${admissionNo} not found.`);
         continue;
@@ -2917,7 +3038,10 @@ export async function uploadBulkResults(csvData: string) {
           : null,
       ]);
 
-      if (broadsheet && ["PRINCIPAL_SIGNED_OFF", "PUBLISHED", "LOCKED"].includes(broadsheet.status)) {
+      if (
+        broadsheet &&
+        ["SIGNED_OFF", "PRINCIPAL_SIGNED_OFF", "PUBLISHED", "LOCKED"].includes(broadsheet.status)
+      ) {
         errors.push(
           `Row ${i + 1}: Class broadsheet for ${admissionNo} is ${broadsheet.status}. Use audited Score Correction instead.`
         );
@@ -2934,7 +3058,10 @@ export async function uploadBulkResults(csvData: string) {
       const caTenths = Math.round(caScore * 10);
       const examTenths = Math.round(examScore * 10);
       const totalTenths = caTenths + examTenths;
-      const { grade, remark } = calculateGradeFromTenths(totalTenths);
+      const { grade, remark } = calculateGradeFromTenths(
+        totalTenths,
+        resolveGradeBandsForLevel(student.Class?.Level)
+      );
 
       await prisma.result.upsert({
         where: {

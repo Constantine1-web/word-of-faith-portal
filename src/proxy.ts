@@ -5,6 +5,7 @@ import { getToken } from "next-auth/jwt";
 const PUBLIC_PORTAL_ALLOWLIST = new Set([
   "/portal/login",
   "/portal/register",
+  "/portal/staff-invite",
   "/portal/forgot-password",
   "/portal/reset-password",
   "/portal/unauthorized",

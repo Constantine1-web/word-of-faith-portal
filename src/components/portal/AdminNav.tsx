@@ -13,6 +13,7 @@ import {
   FiBookOpen,
   FiInbox,
   FiImage,
+  FiActivity,
 } from "react-icons/fi";
 
 /** Admin Control Center sidebar contents (presentational; auth is enforced by the layout). */
@@ -299,6 +300,22 @@ export default function AdminNav({
             }}
           >
             <FiShield /> Audit Hash Explorer
+          </Link>
+        )}
+        {hasAnyCap(["VIEW_AUDIT", "MANAGE_SYSTEM"]) && (
+          <Link
+            href="/portal/admin/health"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "0.85rem",
+              padding: "0.7rem 1rem",
+              color: "var(--sidebar-muted)",
+              textDecoration: "none",
+              borderRadius: "0.5rem",
+            }}
+          >
+            <FiActivity /> Ecosystem Health
           </Link>
         )}
         {hasAnyCap(["MANAGE_STUDENTS", "MANAGE_SYSTEM"]) && (

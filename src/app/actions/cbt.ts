@@ -27,6 +27,7 @@ import {
   decryptExamOptionsJson,
   decryptAnswerKeyValue,
 } from "@/lib/exam-vault";
+import { recordIntegrationEvent } from "@/lib/outbox";
 
 // Decision 10.3: 2 Hard Strikes before terminating attempt & locking for the current Lagos day.
 // Commercial Policy: CBT Practice & Mock exams remain free for all registered students;
@@ -140,6 +141,12 @@ function seededShuffle<T>(items: T[], seedStr: string): T[] {
 export async function getCbtStudentStatus() {
   try {
     const { actor, student } = await resolveCurrentStudent();
+    if (student.EnrolmentStatus && student.EnrolmentStatus !== "ACTIVE") {
+      return {
+        success: false,
+        error: `Access Denied: Your school enrolment status is ${student.EnrolmentStatus}. Contact the Registry or Principal.`,
+      };
+    }
     const { isLocked, lock, dayKey } = await assertNotDayLocked(student.StudentID);
 
     const activeAttempt = await prisma.cbtAttempt.findFirst({
@@ -250,6 +257,12 @@ export async function startAttempt(params: {
 }) {
   try {
     const { actor, student } = await resolveCurrentStudent();
+    if (student.EnrolmentStatus && student.EnrolmentStatus !== "ACTIVE") {
+      return {
+        success: false,
+        error: `Access Denied: Your school enrolment status is ${student.EnrolmentStatus}. Contact the Registry or Principal.`,
+      };
+    }
     const { isLocked, lock, dayKey } = await assertNotDayLocked(student.StudentID);
 
     if (isLocked) {
@@ -1248,6 +1261,25 @@ export async function submitAttempt(attemptId: string) {
               scoreTenths: percentageTenths,
             },
           });
+
+          await recordIntegrationEvent(tx, {
+            eventType: "EXAM_ATTEMPT_COMPLETED",
+            aggregateType: "CbtAttempt",
+            aggregateId: attempt.id,
+            idempotencyKey: `EXAM_ATTEMPT_COMPLETED:${attempt.id}`,
+            actorUserId: actor.UserID,
+            processImmediatelyAsProcessed: true,
+            payloadJson: {
+              attemptId: attempt.id,
+              studentId: student.StudentID,
+              subjectCode: attempt.subjectCode,
+              scheduledExamId: attempt.scheduledExamId,
+              correctCount,
+              questionCount: attempt.questionCount,
+              scoreTenths: percentageTenths,
+              outcome: "SUBMITTED",
+            },
+          });
         }
       }
     });
@@ -1736,6 +1768,24 @@ export async function reapExpiredCbtAttempts(limit = 50) {
             questionCount: attempt.questionCount,
             scoreTenths: percentageTenths,
             reapedAt: now.toISOString(),
+          },
+        });
+
+        await recordIntegrationEvent(tx, {
+          eventType: "EXAM_ATTEMPT_COMPLETED",
+          aggregateType: "CbtAttempt",
+          aggregateId: attempt.id,
+          idempotencyKey: `EXAM_ATTEMPT_COMPLETED:${attempt.id}`,
+          processImmediatelyAsProcessed: true,
+          payloadJson: {
+            attemptId: attempt.id,
+            studentId: attempt.studentId,
+            subjectCode: attempt.subjectCode,
+            scheduledExamId: attempt.scheduledExamId,
+            correctCount,
+            questionCount: attempt.questionCount,
+            scoreTenths: percentageTenths,
+            outcome: "REAPED_EXPIRED",
           },
         });
 

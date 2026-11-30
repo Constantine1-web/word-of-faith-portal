@@ -50,7 +50,63 @@ import {
 import {
   sendFeePaymentApprovedNotification,
   sendFeePaymentRejectedNotification,
+  buildFeeTransactionSubmittedEmail,
 } from "@/lib/email";
+import { dispatchTrackedEmailBatch } from "@/lib/notifications";
+import { recordIntegrationEvent } from "@/lib/outbox";
+
+const ALLOWED_PAYER_RELATIONSHIPS = ["Mother", "Father", "Guardian", "Student"] as const;
+const ALLOWED_PAYMENT_PURPOSES = [
+  "Term Tuition & Levies",
+  "Installment Part-Payment",
+  "Other Authorized Fee",
+] as const;
+
+function normalizePayerAttribution(input: {
+  payerName?: unknown;
+  payerRelationship?: unknown;
+  payerPhone?: unknown;
+  paymentPurpose?: unknown;
+  fallbackName?: string;
+}) {
+  const rawName = typeof input.payerName === "string" ? input.payerName.trim() : "";
+  const rawRel = typeof input.payerRelationship === "string" ? input.payerRelationship.trim() : "";
+  const rawPhone = typeof input.payerPhone === "string" ? input.payerPhone.trim() : "";
+  const rawPurpose = typeof input.paymentPurpose === "string" ? input.paymentPurpose.trim() : "";
+
+  const payerName = (rawName || input.fallbackName || "").slice(0, 120) || null;
+  const payerRelationship = ALLOWED_PAYER_RELATIONSHIPS.includes(
+    rawRel as (typeof ALLOWED_PAYER_RELATIONSHIPS)[number]
+  )
+    ? rawRel
+    : null;
+  const payerPhone = rawPhone ? rawPhone.slice(0, 40) : null;
+  const paymentPurpose = ALLOWED_PAYMENT_PURPOSES.includes(
+    rawPurpose as (typeof ALLOWED_PAYMENT_PURPOSES)[number]
+  )
+    ? rawPurpose
+    : "Term Tuition & Levies";
+
+  return { payerName, payerRelationship, payerPhone, paymentPurpose };
+}
+
+async function getBursarNotificationEmails(): Promise<string[]> {
+  const staff = await prisma.user.findMany({
+    where: {
+      IsActive: true,
+      OR: [
+        { Role: { RoleName: { in: ["Admin", "ADMIN", "BURSAR", "PRINCIPAL"] } } },
+        { RoleAssignments: { some: { Role: { in: ["BURSAR", "SUPER_ADMIN", "PRINCIPAL"] } } } },
+      ],
+    },
+    select: { Email: true },
+    take: 25,
+  });
+  const list = staff.map((s) => s.Email).filter(Boolean);
+  const envFallback = process.env.BURSAR_NOTIFICATION_EMAIL || process.env.SCHOOL_NOTIFICATION_EMAIL;
+  if (envFallback) list.push(envFallback);
+  return Array.from(new Set(list.map((e) => e.trim().toLowerCase()).filter(Boolean)));
+}
 
 function getPaystackSecretKey(): string {
   const key = process.env.PAYSTACK_SECRET_KEY?.trim();
@@ -476,6 +532,8 @@ export async function approvePaymentRecord(paymentId: number) {
   const actor = await requireCapability("APPROVE_PAYMENTS");
 
   try {
+    await requireStepUpIfTotpEnabled(actor.UserID, "approve payment record");
+
     const payment = await prisma.payment_Record.findUnique({
       where: { PaymentID: paymentId },
       include: {
@@ -551,6 +609,56 @@ export async function approvePaymentRecord(paymentId: number) {
 
       const summary = await getStudentTermBillingSummary(tx, payment.StudentID, payment.TermID);
       remainingAfterKobo = summary.remainingTotalKobo;
+
+      await recordIntegrationEvent(tx, {
+        eventType: "PAYMENT_APPROVED",
+        aggregateType: "Payment_Record",
+        aggregateId: String(payment.PaymentID),
+        idempotencyKey: `PAYMENT_APPROVED:${payment.PaymentID}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          paymentId: payment.PaymentID,
+          studentId: payment.StudentID,
+          termId: payment.TermID,
+          reference: payment.Reference,
+          principalKobo: principalKobo.toString(),
+          schoolShareKobo: ledgerEntry.schoolShareKobo.toString(),
+          providerShareKobo: ledgerEntry.providerShareKobo.toString(),
+          isCleared: summary.isCleared,
+          remainingTotalKobo: remainingAfterKobo.toString(),
+        },
+      });
+
+      await recordIntegrationEvent(tx, {
+        eventType: "FEE_CLEARANCE_UPDATED",
+        aggregateType: "Student",
+        aggregateId: `${payment.StudentID}:${payment.TermID}`,
+        idempotencyKey: `FEE_CLEARANCE_UPDATED:${payment.StudentID}:${payment.TermID}:PAY_${payment.PaymentID}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          studentId: payment.StudentID,
+          termId: payment.TermID,
+          isCleared: summary.isCleared,
+          remainingTotalKobo: remainingAfterKobo.toString(),
+        },
+      });
+
+      await recordIntegrationEvent(tx, {
+        eventType: "EXAM_ELIGIBILITY_CHANGED",
+        aggregateType: "Student",
+        aggregateId: `${payment.StudentID}:${payment.TermID}`,
+        idempotencyKey: `EXAM_ELIGIBILITY_CHANGED:${payment.StudentID}:${payment.TermID}:PAY_APPROVED_${payment.PaymentID}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          studentId: payment.StudentID,
+          termId: payment.TermID,
+          feeCleared: summary.isCleared,
+          reason: `Payment #${payment.PaymentID} approved`,
+        },
+      });
     });
 
     if (ledgerEntry) {
@@ -668,6 +776,51 @@ export async function rejectPaymentRecord(paymentId: number, rejectionReason?: s
           actorId: actor.UserID,
         });
       }
+
+      await recordIntegrationEvent(tx, {
+        eventType: "PAYMENT_REJECTED",
+        aggregateType: "Payment_Record",
+        aggregateId: String(payment.PaymentID),
+        idempotencyKey: `PAYMENT_REJECTED:${payment.PaymentID}:${Date.now()}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          paymentId: payment.PaymentID,
+          studentId: payment.StudentID,
+          termId: payment.TermID,
+          reason: cleanReason,
+          ledgerReversed: wasApproved,
+        },
+      });
+
+      if (wasApproved) {
+        await recordIntegrationEvent(tx, {
+          eventType: "FEE_CLEARANCE_UPDATED",
+          aggregateType: "Student",
+          aggregateId: `${payment.StudentID}:${payment.TermID}`,
+          idempotencyKey: `FEE_CLEARANCE_UPDATED:${payment.StudentID}:${payment.TermID}:REJ_${payment.PaymentID}_${Date.now()}`,
+          actorUserId: actor.UserID,
+          processImmediatelyAsProcessed: true,
+          payloadJson: {
+            studentId: payment.StudentID,
+            termId: payment.TermID,
+            reason: `Approved payment #${payment.PaymentID} reverted/rejected`,
+          },
+        });
+        await recordIntegrationEvent(tx, {
+          eventType: "EXAM_ELIGIBILITY_CHANGED",
+          aggregateType: "Student",
+          aggregateId: `${payment.StudentID}:${payment.TermID}`,
+          idempotencyKey: `EXAM_ELIGIBILITY_CHANGED:${payment.StudentID}:${payment.TermID}:REJ_${payment.PaymentID}_${Date.now()}`,
+          actorUserId: actor.UserID,
+          processImmediatelyAsProcessed: true,
+          payloadJson: {
+            studentId: payment.StudentID,
+            termId: payment.TermID,
+            reason: `Payment #${payment.PaymentID} rejected after prior approval`,
+          },
+        });
+      }
     });
 
     await writeAuditLog({
@@ -720,6 +873,7 @@ export async function reverseApprovedPaymentRecord(params: {
 }) {
   try {
     const actor = await requirePaymentManager();
+    await requireStepUpIfTotpEnabled(actor.UserID, "reverse approved payment record");
     const reason = (params.reason || "").trim();
     if (reason.length < 4) {
       return { success: false, error: "Provide an audit reason for reversing this payment." };
@@ -768,6 +922,37 @@ export async function reverseApprovedPaymentRecord(params: {
           RejectionReason: reason,
           ReviewedBy: actor.UserID,
           ReviewedAt: new Date(),
+        },
+      });
+
+      await recordIntegrationEvent(tx, {
+        eventType: "FEE_CLEARANCE_UPDATED",
+        aggregateType: "Student",
+        aggregateId: `${payment.StudentID}:${payment.TermID}`,
+        idempotencyKey: `FEE_CLEARANCE_UPDATED:${payment.StudentID}:${payment.TermID}:REV_${payment.PaymentID}_${Date.now()}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          paymentId: payment.PaymentID,
+          studentId: payment.StudentID,
+          termId: payment.TermID,
+          scope,
+          nextPaymentStatus,
+        },
+      });
+
+      await recordIntegrationEvent(tx, {
+        eventType: "EXAM_ELIGIBILITY_CHANGED",
+        aggregateType: "Student",
+        aggregateId: `${payment.StudentID}:${payment.TermID}`,
+        idempotencyKey: `EXAM_ELIGIBILITY_CHANGED:${payment.StudentID}:${payment.TermID}:REV_${payment.PaymentID}_${Date.now()}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          paymentId: payment.PaymentID,
+          studentId: payment.StudentID,
+          termId: payment.TermID,
+          reason: `Payment #${payment.PaymentID} reversed (${scope})`,
         },
       });
     });
@@ -865,6 +1050,9 @@ export async function recordCashBursaryPayment(data: {
           Channel: "CASH_BURSARY",
           Reference: ref,
           Status: "Approved",
+          payerName: "Bursary Walk-In Cash Desk",
+          payerRelationship: "Guardian",
+          paymentPurpose: "Term Tuition & Levies",
           Description:
             data.notes?.trim() ||
             `Cash Bursary Payment (${term.SessionName} - ${term.TermName})`,
@@ -890,6 +1078,54 @@ export async function recordCashBursaryPayment(data: {
 
       const summary = await getStudentTermBillingSummary(tx, student.StudentID, term.TermID);
       remainingAfterKobo = summary.remainingTotalKobo;
+
+      await recordIntegrationEvent(tx, {
+        eventType: "PAYMENT_APPROVED",
+        aggregateType: "Payment_Record",
+        aggregateId: String(rec.PaymentID),
+        idempotencyKey: `PAYMENT_APPROVED:CASH_${rec.PaymentID}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          paymentId: rec.PaymentID,
+          studentId: student.StudentID,
+          termId: term.TermID,
+          channel: "CASH_BURSARY",
+          reference: ref,
+          principalKobo: principalKobo.toString(),
+          isCleared: summary.isCleared,
+        },
+      });
+
+      await recordIntegrationEvent(tx, {
+        eventType: "FEE_CLEARANCE_UPDATED",
+        aggregateType: "Student",
+        aggregateId: `${student.StudentID}:${term.TermID}`,
+        idempotencyKey: `FEE_CLEARANCE_UPDATED:${student.StudentID}:${term.TermID}:CASH_${rec.PaymentID}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          studentId: student.StudentID,
+          termId: term.TermID,
+          isCleared: summary.isCleared,
+          remainingTotalKobo: remainingAfterKobo.toString(),
+        },
+      });
+
+      await recordIntegrationEvent(tx, {
+        eventType: "EXAM_ELIGIBILITY_CHANGED",
+        aggregateType: "Student",
+        aggregateId: `${student.StudentID}:${term.TermID}`,
+        idempotencyKey: `EXAM_ELIGIBILITY_CHANGED:${student.StudentID}:${term.TermID}:CASH_${rec.PaymentID}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          studentId: student.StudentID,
+          termId: term.TermID,
+          feeCleared: summary.isCleared,
+          reason: `Cash Bursary #${rec.PaymentID} recorded`,
+        },
+      });
     });
 
     if (ledger) {
@@ -1067,6 +1303,36 @@ export async function waiveStudentSchoolFees(data: {
       });
 
       await syncInvoiceAndStudentClearanceInTx(tx, student.StudentID, term.TermID);
+
+      await recordIntegrationEvent(tx, {
+        eventType: "FEE_CLEARANCE_UPDATED",
+        aggregateType: "Student",
+        aggregateId: `${student.StudentID}:${term.TermID}`,
+        idempotencyKey: `FEE_CLEARANCE_UPDATED:${student.StudentID}:${term.TermID}:WAIVER_${Date.now()}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          studentId: student.StudentID,
+          termId: term.TermID,
+          mode,
+          portalExempt,
+          prorationPct,
+        },
+      });
+
+      await recordIntegrationEvent(tx, {
+        eventType: "EXAM_ELIGIBILITY_CHANGED",
+        aggregateType: "Student",
+        aggregateId: `${student.StudentID}:${term.TermID}`,
+        idempotencyKey: `EXAM_ELIGIBILITY_CHANGED:${student.StudentID}:${term.TermID}:WAIVER_${Date.now()}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          studentId: student.StudentID,
+          termId: term.TermID,
+          reason: `Fee waiver mode updated: ${mode}`,
+        },
+      });
     });
 
     await writeAuditLog({
@@ -1119,6 +1385,7 @@ export async function waiveStudentSchoolFees(data: {
 export async function markProviderRemittanceSettled(ledgerIds: string[], referenceNote: string) {
   try {
     const actor = await requirePaymentManager();
+    await requireStepUpIfTotpEnabled(actor.UserID, "mark provider remittance settled");
     const cleanIds = (ledgerIds || []).map((id) => String(id).trim()).filter(Boolean).slice(0, 500);
     if (cleanIds.length === 0) {
       return { success: false, error: "Select at least one ledger entry to mark remitted." };
@@ -1475,6 +1742,21 @@ export async function uploadBankTellerReceipt(formData: FormData) {
     const amountRaw = Number(formData.get("amount") || 0);
     const receiptFile = formData.get("receipt") as File | null;
 
+    const studentDefaultName =
+      student.PreferredName ||
+      [student.FirstName, student.LastName].filter(Boolean).join(" ") ||
+      "Student";
+    const attribution = normalizePayerAttribution({
+      payerName: formData.get("payerName"),
+      payerRelationship: formData.get("payerRelationship"),
+      payerPhone: formData.get("payerPhone"),
+      paymentPurpose: formData.get("paymentPurpose"),
+      fallbackName: studentDefaultName,
+    });
+    if (!attribution.payerRelationship) {
+      attribution.payerRelationship = "Guardian";
+    }
+
     if (!receiptFile || receiptFile.size === 0) {
       return {
         success: false,
@@ -1589,6 +1871,10 @@ export async function uploadBankTellerReceipt(formData: FormData) {
           Status: "Pending",
           SubmittedBy: actor.UserID,
           PaymentDate: paymentDate,
+          payerName: attribution.payerName,
+          payerRelationship: attribution.payerRelationship,
+          payerPhone: attribution.payerPhone,
+          paymentPurpose: attribution.paymentPurpose,
           Description: `Bank Transfer (${bankName}${tellerNumber ? ` · Ref: ${tellerNumber}` : ""})`,
         },
       });
@@ -1611,6 +1897,10 @@ export async function uploadBankTellerReceipt(formData: FormData) {
           Status: "Pending",
           SubmittedBy: actor.UserID,
           PaymentDate: paymentDate,
+          payerName: attribution.payerName,
+          payerRelationship: attribution.payerRelationship,
+          payerPhone: attribution.payerPhone,
+          paymentPurpose: attribution.paymentPurpose,
           Description: `Bank Transfer (${bankName}${tellerNumber ? ` · Ref: ${tellerNumber}` : ""})`,
         },
       });
@@ -1619,6 +1909,107 @@ export async function uploadBankTellerReceipt(formData: FormData) {
         where: { PaymentID: created.PaymentID },
         data: { ReceiptUrl: `/api/receipts/${created.PaymentID}` },
       });
+    }
+
+    const outboxEvent = await recordIntegrationEvent(prisma, {
+      eventType: "FEE_TRANSACTION_SUBMITTED",
+      aggregateType: "Payment_Record",
+      aggregateId: String(paymentId),
+      idempotencyKey: `FEE_TRANSACTION_SUBMITTED:${paymentId}:${receiptHash.slice(0, 12)}`,
+      actorUserId: actor.UserID,
+      processImmediatelyAsProcessed: true,
+      payloadJson: {
+        paymentId,
+        studentId: student.StudentID,
+        termId: activeTerm.TermID,
+        reference: finalRef,
+        channel: "BANK_TELLER",
+        amountNaira: cleanAmountNaira,
+        payerName: attribution.payerName,
+        payerRelationship: attribution.payerRelationship,
+        payerPhone: attribution.payerPhone,
+        paymentPurpose: attribution.paymentPurpose,
+      },
+    }).catch(() => null);
+
+    // Fetch guardian links for immediate notifications (non-blocking against DB success)
+    try {
+      const [bursarEmails, parentLinks] = await Promise.all([
+        getBursarNotificationEmails(),
+        prisma.parentStudentLink.findMany({
+          where: { StudentID: student.StudentID },
+          include: { Parent: { include: { User: { select: { Email: true } } } } },
+        }),
+      ]);
+
+      const guardianEmails = collectStudentEmails({
+        ParentEmail: student.ParentEmail,
+        User: "User" in student ? student.User : null,
+        ParentLinks: parentLinks,
+      });
+
+      const studentDisplay =
+        student.PreferredName ||
+        [student.FirstName, student.LastName].filter(Boolean).join(" ") ||
+        student.AdmissionNo;
+
+      if (bursarEmails.length > 0) {
+        const bursarTpl = buildFeeTransactionSubmittedEmail({
+          audience: "BURSAR",
+          studentName: studentDisplay,
+          admissionNo: student.AdmissionNo,
+          className: student.Class?.ClassName,
+          termLabel,
+          reference: finalRef || `PAY-${paymentId}`,
+          amountNaira: cleanAmountNaira,
+          channel: "BANK_TELLER",
+          payerName: attribution.payerName || studentDisplay,
+          payerRelationship: attribution.payerRelationship || "Guardian",
+          payerPhone: attribution.payerPhone,
+          paymentPurpose: attribution.paymentPurpose,
+          bankName,
+          tellerNumber,
+        });
+        await dispatchTrackedEmailBatch({
+          eventId: outboxEvent?.id ?? null,
+          templateKey: "FEE_TELLER_SUBMITTED_BURSAR",
+          scopeKey: `PAY_${paymentId}_BURSAR`,
+          recipients: bursarEmails,
+          subject: bursarTpl.subject,
+          html: bursarTpl.html,
+          metadata: { paymentId, reference: finalRef, studentId: student.StudentID },
+        });
+      }
+
+      if (guardianEmails.length > 0) {
+        const guardianTpl = buildFeeTransactionSubmittedEmail({
+          audience: "GUARDIAN",
+          studentName: studentDisplay,
+          admissionNo: student.AdmissionNo,
+          className: student.Class?.ClassName,
+          termLabel,
+          reference: finalRef || `PAY-${paymentId}`,
+          amountNaira: cleanAmountNaira,
+          channel: "BANK_TELLER",
+          payerName: attribution.payerName || studentDisplay,
+          payerRelationship: attribution.payerRelationship || "Guardian",
+          payerPhone: attribution.payerPhone,
+          paymentPurpose: attribution.paymentPurpose,
+          bankName,
+          tellerNumber,
+        });
+        await dispatchTrackedEmailBatch({
+          eventId: outboxEvent?.id ?? null,
+          templateKey: "FEE_TELLER_SUBMITTED_GUARDIAN",
+          scopeKey: `PAY_${paymentId}_GUARDIAN`,
+          recipients: guardianEmails,
+          subject: guardianTpl.subject,
+          html: guardianTpl.html,
+          metadata: { paymentId, reference: finalRef, studentId: student.StudentID },
+        });
+      }
+    } catch (notifyErr) {
+      console.warn("[Notification] Immediate teller submission alert warning:", notifyErr);
     }
 
     await writeAuditLog({
@@ -1631,6 +2022,9 @@ export async function uploadBankTellerReceipt(formData: FormData) {
         reference: finalRef,
         amountNaira: cleanAmountNaira,
         receiptHash: receiptHash.slice(0, 16),
+        payerName: attribution.payerName,
+        payerRelationship: attribution.payerRelationship,
+        paymentPurpose: attribution.paymentPurpose,
       },
     });
 
@@ -1657,6 +2051,10 @@ export async function initializePayment(data: {
   termId?: number;
   trackingId?: string;
   targetStudentId?: number;
+  payerName?: string;
+  payerRelationship?: string;
+  payerPhone?: string;
+  paymentPurpose?: string;
 }) {
   let actor;
   try {
@@ -1722,11 +2120,28 @@ export async function initializePayment(data: {
     const totalGatewayChargeKobo = principalKobo + gatewayFeeKobo;
     const principalNaira = Number(principalKobo) / 100;
 
+    const studentDefaultName =
+      student.PreferredName ||
+      [student.FirstName, student.LastName].filter(Boolean).join(" ") ||
+      "Student";
+    const attribution = normalizePayerAttribution({
+      payerName: data.payerName,
+      payerRelationship: data.payerRelationship,
+      payerPhone: data.payerPhone,
+      paymentPurpose: data.paymentPurpose,
+      fallbackName: studentDefaultName,
+    });
+    if (!attribution.payerRelationship) {
+      attribution.payerRelationship = "Guardian";
+    }
+
     // Mint clean Paystack checkout reference (never reuse a teller-uploaded Pending ref)
     let reference = data.trackingId?.trim() || "";
     const existing = reference
       ? await prisma.payment_Record.findUnique({ where: { Reference: reference } })
       : null;
+
+    let paystackRecordId = 0;
 
     if (existing) {
       if (existing.StudentID !== student.StudentID) {
@@ -1738,7 +2153,7 @@ export async function initializePayment(data: {
       if (existing.receiptStorageKey || existing.ReceiptUrl) {
         // Generate fresh ref so pending bank teller receipt upload is preserved cleanly
         reference = await generateOrderTrackingId(activeTerm.TermName, activeTerm.SessionName);
-        await prisma.payment_Record.create({
+        const createdRec = await prisma.payment_Record.create({
           data: {
             StudentID: student.StudentID,
             TermID: activeTerm.TermID,
@@ -1751,10 +2166,15 @@ export async function initializePayment(data: {
             Reference: reference,
             Status: "Pending",
             SubmittedBy: actor.UserID,
+            payerName: attribution.payerName,
+            payerRelationship: attribution.payerRelationship,
+            payerPhone: attribution.payerPhone,
+            paymentPurpose: attribution.paymentPurpose,
           },
         });
+        paystackRecordId = createdRec.PaymentID;
       } else {
-        await prisma.payment_Record.update({
+        const updatedRec = await prisma.payment_Record.update({
           where: { Reference: reference },
           data: {
             InvoiceID: ensured.invoice.id,
@@ -1762,14 +2182,19 @@ export async function initializePayment(data: {
             AmountKobo: principalKobo,
             gatewayFeeKobo,
             Channel: "PAYSTACK",
+            payerName: attribution.payerName,
+            payerRelationship: attribution.payerRelationship,
+            payerPhone: attribution.payerPhone,
+            paymentPurpose: attribution.paymentPurpose,
           },
         });
+        paystackRecordId = updatedRec.PaymentID;
       }
     } else {
       reference =
         reference ||
         `WOF-PAY-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
-      await prisma.payment_Record.create({
+      const createdRec = await prisma.payment_Record.create({
         data: {
           StudentID: student.StudentID,
           TermID: activeTerm.TermID,
@@ -1782,8 +2207,35 @@ export async function initializePayment(data: {
           Reference: reference,
           Status: "Pending",
           SubmittedBy: actor.UserID,
+          payerName: attribution.payerName,
+          payerRelationship: attribution.payerRelationship,
+          payerPhone: attribution.payerPhone,
+          paymentPurpose: attribution.paymentPurpose,
         },
       });
+      paystackRecordId = createdRec.PaymentID;
+    }
+
+    if (paystackRecordId > 0) {
+      await recordIntegrationEvent(prisma, {
+        eventType: "FEE_TRANSACTION_SUBMITTED",
+        aggregateType: "Payment_Record",
+        aggregateId: String(paystackRecordId),
+        idempotencyKey: `FEE_TRANSACTION_SUBMITTED:PAYSTACK_${paystackRecordId}_${reference}`,
+        actorUserId: actor.UserID,
+        processImmediatelyAsProcessed: true,
+        payloadJson: {
+          paymentId: paystackRecordId,
+          studentId: student.StudentID,
+          termId: activeTerm.TermID,
+          reference,
+          channel: "PAYSTACK",
+          amountNaira: principalNaira,
+          payerName: attribution.payerName,
+          payerRelationship: attribution.payerRelationship,
+          paymentPurpose: attribution.paymentPurpose,
+        },
+      }).catch(() => null);
     }
 
     const payerEmail =
