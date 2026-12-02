@@ -83,6 +83,12 @@ export function buildSmsDeepLink(phone?: string | null, message?: string): strin
   return text ? `sms:+${formattedPhone}?body=${encodeURIComponent(text)}` : `sms:+${formattedPhone}`;
 }
 
+export function getTermiiBaseUrl(): string {
+  const raw = (process.env.TERMII_BASE_URL || "https://api.ng.termii.com").trim();
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  return withScheme.replace(/\/+$/, "");
+}
+
 export function getMessagingGatewayStatus() {
   const metaToken = process.env.WHATSAPP_API_TOKEN?.trim() || "";
   const metaPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || "";
@@ -100,6 +106,7 @@ export function getMessagingGatewayStatus() {
     metaWhatsAppConfigured,
     metaTemplateConfigured: Boolean(metaWhatsAppConfigured && metaTemplateName),
     termiiConfigured,
+    termiiBaseUrl: getTermiiBaseUrl(),
     termiiSenderId: (process.env.TERMII_SENDER_ID || "WOFSchools").trim(),
     termiiOtpChannel: (process.env.TERMII_OTP_CHANNEL || "dnd").trim(),
     twilioConfigured,
@@ -257,7 +264,7 @@ export async function sendWhatsAppMessage(params: {
   const termiiKey = process.env.TERMII_API_KEY?.trim();
   if (termiiKey) {
     try {
-      const res = await postJsonWithTimeout("https://api.ng.termii.com/api/sms/send", {}, {
+      const res = await postJsonWithTimeout(`${getTermiiBaseUrl()}/api/sms/send`, {}, {
         to: formattedPhone,
         from:
           process.env.TERMII_WHATSAPP_SENDER_ID?.trim() ||
@@ -342,7 +349,7 @@ export async function sendSmsMessage(params: {
 
     for (const ch of channelsToTry) {
       try {
-        const res = await postJsonWithTimeout("https://api.ng.termii.com/api/sms/send", {}, {
+        const res = await postJsonWithTimeout(`${getTermiiBaseUrl()}/api/sms/send`, {}, {
           to: formattedPhone,
           from: process.env.TERMII_SENDER_ID?.trim() || "WOFSchools",
           sms: cleanText,
