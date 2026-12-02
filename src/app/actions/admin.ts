@@ -2401,10 +2401,13 @@ export async function acceptStaffInvitation(data: {
   token: string;
   email: string;
   password: string;
+  phone?: string;
 }) {
   try {
     const cleanToken = (data.token || "").trim();
     const cleanEmail = (data.email || "").trim().toLowerCase();
+    const { normalizeMessagingPhone } = await import("@/lib/messaging-transport");
+    const cleanPhone = normalizeMessagingPhone(data.phone) || null;
     const rl = await rateLimit(`staff_invite_accept:${cleanEmail}`, 6, 600);
     if (!rl.success) {
       return { success: false, error: "Too many activation attempts. Wait 10 minutes and retry." };
@@ -2472,6 +2475,7 @@ export async function acceptStaffInvitation(data: {
         data: {
           Uuid: crypto.randomUUID(),
           Email: cleanEmail,
+          Phone: cleanPhone,
           PasswordHash: passwordHash,
           RoleID: baseRole.RoleID,
           IsActive: true,

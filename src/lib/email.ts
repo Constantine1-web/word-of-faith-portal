@@ -368,70 +368,17 @@ export async function dispatchDirectWhatsApp(phone: string, message: string): Pr
   whatsappUrl: string | null;
   formattedPhone: string;
 }> {
-  const formattedPhone = formatPhoneForMessaging(phone);
-  const whatsappUrl = formattedPhone
-    ? `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`
-    : null;
-
-  if (!formattedPhone) {
-    return { apiDispatched: false, whatsappUrl: null, formattedPhone: "" };
-  }
-
-  // 1. Meta WhatsApp Cloud API (if configured)
-  const whatsappToken = process.env.WHATSAPP_API_TOKEN?.trim();
-  const whatsappPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
-  if (whatsappToken && whatsappPhoneId) {
-    try {
-      const res = await fetch(`https://graph.facebook.com/v19.0/${whatsappPhoneId}/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${whatsappToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          to: formattedPhone,
-          type: "text",
-          text: { body: message },
-        }),
-      });
-      if (res.ok) {
-        return { apiDispatched: true, whatsappUrl, formattedPhone };
-      }
-    } catch (err) {
-      console.warn("[WhatsApp Cloud API] Dispatch warning:", err);
-    }
-  }
-
-  // 2. Termii WhatsApp / Messaging API (if configured)
-  const termiiKey = process.env.TERMII_API_KEY?.trim();
-  if (termiiKey) {
-    try {
-      const res = await fetch("https://api.ng.termii.com/api/sms/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          to: formattedPhone,
-          from: process.env.TERMII_SENDER_ID || "WOFSchools",
-          sms: message,
-          type: "plain",
-          channel: "whatsapp",
-          api_key: termiiKey,
-        }),
-      });
-      if (res.ok) {
-        return { apiDispatched: true, whatsappUrl, formattedPhone };
-      }
-    } catch (err) {
-      console.warn("[Termii WhatsApp] Dispatch warning:", err);
-    }
-  }
-
-  return { apiDispatched: false, whatsappUrl, formattedPhone };
+  const { sendWhatsAppMessage } = await import("./messaging-transport");
+  const res = await sendWhatsAppMessage({ phone, text: message });
+  return {
+    apiDispatched: res.success,
+    whatsappUrl: res.whatsappUrl,
+    formattedPhone: res.formattedPhone,
+  };
 }
 
 /**
- * Dispatches a direct SMS message via Termii SMS Gateway when configured,
+ * Dispatches a direct SMS message via Termii SMS Gateway (or Twilio backup) when configured,
  * and returns the direct sms: URI for instant device dispatch.
  */
 export async function dispatchDirectSms(phone: string, message: string): Promise<{
@@ -439,40 +386,13 @@ export async function dispatchDirectSms(phone: string, message: string): Promise
   smsUrl: string | null;
   formattedPhone: string;
 }> {
-  const formattedPhone = formatPhoneForMessaging(phone);
-  const cleanRawPhone = (phone || "").trim();
-  const smsUrl = cleanRawPhone
-    ? `sms:${cleanRawPhone}?body=${encodeURIComponent(message)}`
-    : null;
-
-  if (!formattedPhone) {
-    return { apiDispatched: false, smsUrl: null, formattedPhone: "" };
-  }
-
-  const termiiKey = process.env.TERMII_API_KEY?.trim();
-  if (termiiKey) {
-    try {
-      const res = await fetch("https://api.ng.termii.com/api/sms/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          to: formattedPhone,
-          from: process.env.TERMII_SENDER_ID || "WOFSchools",
-          sms: message,
-          type: "plain",
-          channel: "generic",
-          api_key: termiiKey,
-        }),
-      });
-      if (res.ok) {
-        return { apiDispatched: true, smsUrl, formattedPhone };
-      }
-    } catch (err) {
-      console.warn("[Termii SMS] Dispatch warning:", err);
-    }
-  }
-
-  return { apiDispatched: false, smsUrl, formattedPhone };
+  const { sendSmsMessage } = await import("./messaging-transport");
+  const res = await sendSmsMessage({ phone, text: message, isOtp: false });
+  return {
+    apiDispatched: res.success,
+    smsUrl: res.smsUrl,
+    formattedPhone: res.formattedPhone,
+  };
 }
 
 /**
@@ -656,6 +576,7 @@ export async function sendTeacherOnboardingEmail(params: {
  */
 export async function sendFeePaymentApprovedNotification(params: {
   recipients: string[];
+  phones?: Array<string | null | undefined>;
   studentName: string;
   admissionNo: string;
   className?: string | null;
@@ -677,7 +598,8 @@ export async function sendFeePaymentApprovedNotification(params: {
         .filter((e) => e.includes("@"))
     )
   );
-  if (uniqueEmails.length === 0) {
+  const phonesList = params.phones || [];
+  if (uniqueEmails.length === 0 && phonesList.length === 0) {
     return { sentCount: 0 };
   }
 
@@ -744,19 +666,39 @@ export async function sendFeePaymentApprovedNotification(params: {
     </div>
   `;
 
-  const { dispatchTrackedEmailBatch } = await import("./notifications");
-  return await dispatchTrackedEmailBatch({
-    templateKey: "FEE_PAYMENT_APPROVED",
-    scopeKey: `fee-approved:${params.reference}`,
-    recipients: uniqueEmails,
-    subject,
-    html,
-    metadata: {
-      admissionNo: params.admissionNo,
-      reference: params.reference,
-      amountPaidNaira: params.amountPaidNaira,
-    },
-  });
+  const { dispatchTrackedEmailBatch, dispatchTrackedPhoneNotificationBatch } = await import("./notifications");
+  const emailRes = uniqueEmails.length
+    ? await dispatchTrackedEmailBatch({
+        templateKey: "FEE_PAYMENT_APPROVED",
+        scopeKey: `fee-approved:${params.reference}`,
+        recipients: uniqueEmails,
+        subject,
+        html,
+        metadata: {
+          admissionNo: params.admissionNo,
+          reference: params.reference,
+          amountPaidNaira: params.amountPaidNaira,
+        },
+      })
+    : { sentCount: 0, failedCount: 0, suppressedCount: 0 };
+
+  const shortMsg = `Word of Faith Schools: Fee payment of ${formattedAmount} for ${params.studentName} (${params.admissionNo}, ${params.termLabel || "Current Term"}) APPROVED. Ref: ${params.reference}. ${remaining > 0 ? `Balance: ₦${remaining.toLocaleString()}.` : "Fee clearance ACTIVE."}`;
+  const phoneRes = phonesList.length
+    ? await dispatchTrackedPhoneNotificationBatch({
+        templateKey: "FEE_PAYMENT_APPROVED",
+        scopeKey: `fee-approved:${params.reference}`,
+        phones: phonesList,
+        subject,
+        message: shortMsg,
+        metadata: { admissionNo: params.admissionNo, reference: params.reference },
+      })
+    : { sentCount: 0, failedCount: 0, suppressedCount: 0 };
+
+  return {
+    sentCount: emailRes.sentCount + phoneRes.sentCount,
+    emailRes,
+    phoneRes,
+  };
 }
 
 
@@ -765,6 +707,7 @@ export async function sendFeePaymentApprovedNotification(params: {
  */
 export async function sendFeePaymentRejectedNotification(params: {
   recipients: string[];
+  phones?: Array<string | null | undefined>;
   studentName: string;
   admissionNo: string;
   termLabel?: string | null;
@@ -779,7 +722,8 @@ export async function sendFeePaymentRejectedNotification(params: {
         .filter((e) => e.includes("@"))
     )
   );
-  if (uniqueEmails.length === 0) {
+  const phonesList = params.phones || [];
+  if (uniqueEmails.length === 0 && phonesList.length === 0) {
     return { sentCount: 0 };
   }
 
@@ -818,19 +762,35 @@ export async function sendFeePaymentRejectedNotification(params: {
     </div>
   `;
 
-  const { dispatchTrackedEmailBatch } = await import("./notifications");
-  return await dispatchTrackedEmailBatch({
-    templateKey: "FEE_PAYMENT_REJECTED",
-    scopeKey: `fee-rejected:${params.reference}:${params.reason.slice(0, 32)}`,
-    recipients: uniqueEmails,
-    subject,
-    html,
-    metadata: {
-      admissionNo: params.admissionNo,
-      reference: params.reference,
-      amountPaidNaira: params.amountPaidNaira,
-    },
-  });
+  const { dispatchTrackedEmailBatch, dispatchTrackedPhoneNotificationBatch } = await import("./notifications");
+  const emailRes = uniqueEmails.length
+    ? await dispatchTrackedEmailBatch({
+        templateKey: "FEE_PAYMENT_REJECTED",
+        scopeKey: `fee-rejected:${params.reference}:${params.reason.slice(0, 32)}`,
+        recipients: uniqueEmails,
+        subject,
+        html,
+        metadata: {
+          admissionNo: params.admissionNo,
+          reference: params.reference,
+          amountPaidNaira: params.amountPaidNaira,
+        },
+      })
+    : { sentCount: 0, failedCount: 0, suppressedCount: 0 };
+
+  const shortMsg = `Word of Faith Schools: Payment (${formattedAmount}, Ref ${params.reference}) for ${params.studentName} could not be verified. Reason: ${params.reason}. Please re-upload a clear receipt in /portal/fees.`;
+  const phoneRes = phonesList.length
+    ? await dispatchTrackedPhoneNotificationBatch({
+        templateKey: "FEE_PAYMENT_REJECTED",
+        scopeKey: `fee-rejected:${params.reference}:${params.reason.slice(0, 32)}`,
+        phones: phonesList,
+        subject,
+        message: shortMsg,
+        metadata: { admissionNo: params.admissionNo, reference: params.reference },
+      })
+    : { sentCount: 0, failedCount: 0, suppressedCount: 0 };
+
+  return { sentCount: emailRes.sentCount + phoneRes.sentCount, emailRes, phoneRes };
 }
 
 
@@ -840,6 +800,7 @@ export async function sendFeePaymentRejectedNotification(params: {
  */
 export async function sendResultPublishedNotification(params: {
   recipients: string[];
+  phones?: Array<string | null | undefined>;
   studentName: string;
   admissionNo: string;
   className: string;
@@ -853,7 +814,8 @@ export async function sendResultPublishedNotification(params: {
         .filter((e) => e.includes("@"))
     )
   );
-  if (uniqueEmails.length === 0) {
+  const phonesList = params.phones || [];
+  if (uniqueEmails.length === 0 && phonesList.length === 0) {
     return { sentCount: 0 };
   }
 
@@ -892,19 +854,35 @@ export async function sendResultPublishedNotification(params: {
     </div>
   `;
 
-  const { dispatchTrackedEmailBatch } = await import("./notifications");
-  return await dispatchTrackedEmailBatch({
-    templateKey: "RESULTS_PUBLISHED",
-    scopeKey: `results-published:${params.admissionNo}:${termFull}`,
-    recipients: uniqueEmails,
-    subject,
-    html,
-    metadata: {
-      admissionNo: params.admissionNo,
-      className: params.className,
-      termFull,
-    },
-  });
+  const { dispatchTrackedEmailBatch, dispatchTrackedPhoneNotificationBatch } = await import("./notifications");
+  const emailRes = uniqueEmails.length
+    ? await dispatchTrackedEmailBatch({
+        templateKey: "RESULTS_PUBLISHED",
+        scopeKey: `results-published:${params.admissionNo}:${termFull}`,
+        recipients: uniqueEmails,
+        subject,
+        html,
+        metadata: {
+          admissionNo: params.admissionNo,
+          className: params.className,
+          termFull,
+        },
+      })
+    : { sentCount: 0, failedCount: 0, suppressedCount: 0 };
+
+  const shortMsg = `Word of Faith Schools: Terminal results for ${params.studentName} (${params.className}, ${termFull}) are now PUBLISHED. Sign in to check & print your report card: ${baseUrl}/portal/results`;
+  const phoneRes = phonesList.length
+    ? await dispatchTrackedPhoneNotificationBatch({
+        templateKey: "RESULTS_PUBLISHED",
+        scopeKey: `results-published:${params.admissionNo}:${termFull}`,
+        phones: phonesList,
+        subject,
+        message: shortMsg,
+        metadata: { admissionNo: params.admissionNo, className: params.className, termFull },
+      })
+    : { sentCount: 0, failedCount: 0, suppressedCount: 0 };
+
+  return { sentCount: emailRes.sentCount + phoneRes.sentCount, emailRes, phoneRes };
 }
 
 /**

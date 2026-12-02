@@ -9,6 +9,7 @@ import {
   processPendingIntegrationEvents,
 } from "@/lib/outbox";
 import { retryNotificationById, retryFailedNotifications } from "@/lib/notifications";
+import { getMessagingGatewayStatus } from "@/lib/messaging-transport";
 import { closeEndedScheduledExams, reapExpiredCbtAttempts } from "@/app/actions/cbt";
 
 export async function getIntegrationHealthReport() {
@@ -158,6 +159,7 @@ export async function getIntegrationHealthReport() {
             provider: hasResend ? "RESEND" : hasSmtp ? "SMTP" : "NOT_CONFIGURED",
             configured: hasResend || hasSmtp,
           },
+          messagingTransport: getMessagingGatewayStatus(),
           paystackGateway: {
             configured: hasPaystackKey,
             mode: hasPaystackKey ? "CONFIGURED" : "PAUSED_BANK_TELLER_PRIMARY",
@@ -181,6 +183,7 @@ export async function getIntegrationHealthReport() {
           stats: notificationStats,
           attentionQueue: recentNotificationFailures.map((n) => ({
             id: n.id,
+            channel: n.channel,
             templateKey: n.templateKey,
             recipient: n.recipient,
             subject: n.subject,

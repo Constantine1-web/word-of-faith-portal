@@ -52,7 +52,7 @@ import {
   sendFeePaymentRejectedNotification,
   buildFeeTransactionSubmittedEmail,
 } from "@/lib/email";
-import { dispatchTrackedEmailBatch } from "@/lib/notifications";
+import { dispatchTrackedEmailBatch, dispatchTrackedPhoneNotificationBatch } from "@/lib/notifications";
 import { recordIntegrationEvent } from "@/lib/outbox";
 
 const ALLOWED_PAYER_RELATIONSHIPS = ["Mother", "Father", "Guardian", "Student"] as const;
@@ -108,6 +108,25 @@ async function getBursarNotificationEmails(): Promise<string[]> {
   return Array.from(new Set(list.map((e) => e.trim().toLowerCase()).filter(Boolean)));
 }
 
+async function getBursarNotificationPhones(): Promise<string[]> {
+  const staff = await prisma.user.findMany({
+    where: {
+      IsActive: true,
+      Phone: { not: null },
+      OR: [
+        { Role: { RoleName: { in: ["Admin", "ADMIN", "BURSAR", "PRINCIPAL"] } } },
+        { RoleAssignments: { some: { Role: { in: ["BURSAR", "SUPER_ADMIN", "PRINCIPAL"] } } } },
+      ],
+    },
+    select: { Phone: true },
+    take: 25,
+  });
+  const list = staff.map((s) => s.Phone).filter((p): p is string => Boolean(p));
+  const envFallback = process.env.BURSAR_NOTIFICATION_PHONE || process.env.SCHOOL_NOTIFICATION_PHONE;
+  if (envFallback) list.push(envFallback);
+  return list;
+}
+
 function getPaystackSecretKey(): string {
   const key = process.env.PAYSTACK_SECRET_KEY?.trim();
   if (!key || key === "sk_test_mocked_key") {
@@ -136,6 +155,25 @@ function collectStudentEmails(student: {
     }
   }
   return emails;
+}
+
+function collectStudentPhones(student: {
+  ParentContact?: string | null;
+  User?: { Phone?: string | null } | null;
+  ParentLinks?: Array<{
+    Parent?: { Phone?: string | null; User?: { Phone?: string | null } | null } | null;
+  }>;
+} | null | undefined): string[] {
+  const phones: string[] = [];
+  if (student?.ParentContact) phones.push(student.ParentContact);
+  if (student?.User?.Phone) phones.push(student.User.Phone);
+  if (Array.isArray(student?.ParentLinks)) {
+    for (const link of student.ParentLinks) {
+      if (link?.Parent?.Phone) phones.push(link.Parent.Phone);
+      if (link?.Parent?.User?.Phone) phones.push(link.Parent.User.Phone);
+    }
+  }
+  return phones;
 }
 
 function serializeFeeAllocationPreview(
@@ -543,7 +581,7 @@ export async function approvePaymentRecord(paymentId: number) {
             Class: true,
             User: { select: SAFE_USER_SELECT },
             ParentLinks: {
-              include: { Parent: { include: { User: { select: { Email: true } } } } },
+              include: { Parent: { select: { Phone: true, User: { select: { Email: true, Phone: true } } } } },
             },
           },
         },
@@ -691,6 +729,7 @@ export async function approvePaymentRecord(paymentId: number) {
         : "Current Academic Term";
       await sendFeePaymentApprovedNotification({
         recipients: collectStudentEmails(payment.Student),
+        phones: [...collectStudentPhones(payment.Student), payment.payerPhone],
         studentName: studentDisplayName,
         admissionNo: payment.Student?.AdmissionNo || "N/A",
         className: payment.Student?.Class?.ClassName,
@@ -731,7 +770,7 @@ export async function rejectPaymentRecord(paymentId: number, rejectionReason?: s
           include: {
             User: { select: SAFE_USER_SELECT },
             ParentLinks: {
-              include: { Parent: { include: { User: { select: { Email: true } } } } },
+              include: { Parent: { select: { Phone: true, User: { select: { Email: true, Phone: true } } } } },
             },
           },
         },
@@ -839,6 +878,7 @@ export async function rejectPaymentRecord(paymentId: number, rejectionReason?: s
       "Student";
     await sendFeePaymentRejectedNotification({
       recipients: collectStudentEmails(payment.Student),
+      phones: [...collectStudentPhones(payment.Student), payment.payerPhone],
       studentName: studentDisplayName,
       admissionNo: payment.Student?.AdmissionNo || "N/A",
       termLabel: payment.Term ? `${payment.Term.SessionName} (${payment.Term.TermName})` : undefined,
@@ -1005,7 +1045,7 @@ export async function recordCashBursaryPayment(data: {
       include: {
         Class: true,
         User: { select: SAFE_USER_SELECT },
-        ParentLinks: { include: { Parent: { include: { User: { select: { Email: true } } } } } },
+        ParentLinks: { include: { Parent: { select: { Phone: true, User: { select: { Email: true, Phone: true } } } } } },
       },
     });
     if (!student) return { success: false, error: "Student not found." };
@@ -1151,6 +1191,7 @@ export async function recordCashBursaryPayment(data: {
         student.PreferredName || [student.FirstName, student.LastName].filter(Boolean).join(" ") || "Student";
       await sendFeePaymentApprovedNotification({
         recipients: collectStudentEmails(student),
+        phones: collectStudentPhones(student),
         studentName: studentDisplayName,
         admissionNo: student.AdmissionNo,
         className: student.Class?.ClassName,
@@ -1932,13 +1973,18 @@ export async function uploadBankTellerReceipt(formData: FormData) {
       },
     }).catch(() => null);
 
-    // Fetch guardian links for immediate notifications (non-blocking against DB success)
+    // Fetch guardian links for immediate multi-channel notifications (non-blocking against DB success)
     try {
-      const [bursarEmails, parentLinks] = await Promise.all([
+      const [bursarEmails, bursarPhones, parentLinks] = await Promise.all([
         getBursarNotificationEmails(),
+        getBursarNotificationPhones(),
         prisma.parentStudentLink.findMany({
           where: { StudentID: student.StudentID },
-          include: { Parent: { include: { User: { select: { Email: true } } } } },
+          include: {
+            Parent: {
+              select: { Phone: true, User: { select: { Email: true, Phone: true } } },
+            },
+          },
         }),
       ]);
 
@@ -1947,6 +1993,14 @@ export async function uploadBankTellerReceipt(formData: FormData) {
         User: "User" in student ? student.User : null,
         ParentLinks: parentLinks,
       });
+      const guardianPhones = [
+        ...collectStudentPhones({
+          ParentContact: student.ParentContact,
+          User: "User" in student ? (student.User as { Phone?: string | null } | null) : null,
+          ParentLinks: parentLinks,
+        }),
+        attribution.payerPhone,
+      ];
 
       const studentDisplay =
         student.PreferredName ||
@@ -1981,6 +2035,18 @@ export async function uploadBankTellerReceipt(formData: FormData) {
         });
       }
 
+      if (bursarPhones.length > 0) {
+        await dispatchTrackedPhoneNotificationBatch({
+          eventId: outboxEvent?.id ?? null,
+          templateKey: "FEE_TELLER_SUBMITTED_BURSAR",
+          scopeKey: `PAY_${paymentId}_BURSAR`,
+          phones: bursarPhones,
+          subject: `New Bank Teller Pending Audit (${finalRef})`,
+          message: `WOFS Bursary Alert: ${attribution.payerName || studentDisplay} (${attribution.payerRelationship}) uploaded a ₦${cleanAmountNaira.toLocaleString()} teller for ${studentDisplay} (${student.AdmissionNo}). Ref: ${finalRef}. Review in /portal/admin/payments.`,
+          metadata: { paymentId, reference: finalRef, studentId: student.StudentID },
+        });
+      }
+
       if (guardianEmails.length > 0) {
         const guardianTpl = buildFeeTransactionSubmittedEmail({
           audience: "GUARDIAN",
@@ -2005,6 +2071,18 @@ export async function uploadBankTellerReceipt(formData: FormData) {
           recipients: guardianEmails,
           subject: guardianTpl.subject,
           html: guardianTpl.html,
+          metadata: { paymentId, reference: finalRef, studentId: student.StudentID },
+        });
+      }
+
+      if (guardianPhones.length > 0) {
+        await dispatchTrackedPhoneNotificationBatch({
+          eventId: outboxEvent?.id ?? null,
+          templateKey: "FEE_TELLER_SUBMITTED_GUARDIAN",
+          scopeKey: `PAY_${paymentId}_GUARDIAN`,
+          phones: guardianPhones,
+          subject: `Teller Receipt Received (${finalRef})`,
+          message: `Word of Faith Schools: We received the ₦${cleanAmountNaira.toLocaleString()} fee receipt submitted by ${attribution.payerName || "Guardian"} for ${studentDisplay} (${student.AdmissionNo}). Ref: ${finalRef}. Status: Queued for Bursary Verification.`,
           metadata: { paymentId, reference: finalRef, studentId: student.StudentID },
         });
       }
@@ -2343,7 +2421,7 @@ export async function verifyPaystackPayment(reference: string) {
             User: { select: SAFE_USER_SELECT },
             ParentLinks: {
               include: {
-                Parent: { include: { User: { select: { Email: true } } } },
+                Parent: { select: { UserID: true, Phone: true, User: { select: { Email: true, Phone: true } } } },
               },
             },
           },
@@ -2542,6 +2620,7 @@ export async function verifyPaystackPayment(reference: string) {
         : "Current Academic Term";
       await sendFeePaymentApprovedNotification({
         recipients: collectStudentEmails(payment.Student),
+        phones: [...collectStudentPhones(payment.Student), payment.payerPhone],
         studentName: studentDisplayName,
         admissionNo: payment.Student?.AdmissionNo || "N/A",
         className: payment.Student?.Class?.ClassName,

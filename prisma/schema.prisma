@@ -210,6 +210,7 @@ model User {
   UserID              Int          @id @default(autoincrement())
   Uuid                String?      @unique @default(uuid())
   Email               String       @unique
+  Phone               String?      // Normalized international phone (e.g. 234803...) for WhatsApp & SMS OTP recovery
   PasswordHash        String
   RoleID              Int
   Role                Role         @relation(fields: [RoleID], references: [RoleID])
@@ -236,6 +237,8 @@ model User {
   AuditLogs                   AuditLog[]
   CbtQuestionSubmissions      CbtQuestionSubmission[] @relation("TeacherQuestionSubmissions")
   ReviewedQuestionSubmissions CbtQuestionSubmission[] @relation("ReviewerQuestionSubmissions")
+
+  @@index([Phone])
 }
 
 model UserRoleAssignment {
@@ -1204,12 +1207,15 @@ model CbtDayLock {
 model VerificationToken {
   id        Int      @id @default(autoincrement())
   email     String
+  phone     String?
+  channel   String?  // "WHATSAPP" | "SMS" | "EMAIL"
   token     String   @unique
-  type      String // "EMAIL_VERIFICATION" or "PASSWORD_RESET" or "STAFF_INVITE"
+  type      String // "EMAIL_VERIFICATION" or "PASSWORD_RESET" or "PHONE_OTP" or "STAFF_INVITE"
   expires   DateTime
   createdAt DateTime @default(now())
 
   @@index([email, type])
+  @@index([phone, type])
 }
 
 model Message {

@@ -24,6 +24,7 @@ function StaffInviteInner() {
   const [inviteError, setInviteError] = useState("");
 
   const [emailInput, setEmailInput] = useState("");
+  const [phoneInput, setPhoneInput] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -72,6 +73,7 @@ function StaffInviteInner() {
     const res = await acceptStaffInvitation({
       token,
       email: emailInput,
+      phone: phoneInput,
       password,
     });
     setSubmitting(false);
@@ -190,6 +192,19 @@ function StaffInviteInner() {
                   value={emailInput}
                   onChange={(e) => setEmailInput(e.target.value)}
                   required
+                />
+              </div>
+
+              <div>
+                <label className="form-label" style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+                  WhatsApp / SMS Phone (Recommended for Password Reset OTPs)
+                </label>
+                <input
+                  type="tel"
+                  className="form-input"
+                  placeholder="e.g. 08031234567"
+                  value={phoneInput}
+                  onChange={(e) => setPhoneInput(e.target.value)}
                 />
               </div>
 

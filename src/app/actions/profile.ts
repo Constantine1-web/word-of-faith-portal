@@ -3,6 +3,7 @@
 import prisma from "@/lib/db";
 import { requireActiveUser, writeAuditLog } from "@/lib/authz";
 import { invalidateCache } from "@/lib/cache";
+import { normalizeMessagingPhone } from "@/lib/messaging-transport";
 import { revalidatePath } from "next/cache";
 
 const ALLOWED_AVATAR_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -80,6 +81,16 @@ export async function updateProfile(formData: FormData) {
       updateData.AvatarUrl = nextAvatarUrl;
     } else if (avatarAction === "REMOVE") {
       updateData.AvatarUrl = null;
+    }
+
+    const normalizedUserPhone = rawContact ? normalizeMessagingPhone(rawContact) : "";
+    if (normalizedUserPhone) {
+      await prisma.user
+        .update({
+          where: { UserID: userId },
+          data: { Phone: normalizedUserPhone },
+        })
+        .catch(() => {});
     }
 
     const student = await prisma.student.findUnique({

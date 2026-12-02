@@ -45,7 +45,15 @@ import {
   buildNotificationDedupeKey,
   computeNotificationNextRetryAt,
   normalizeUniqueEmailRecipients,
+  normalizeUniquePhoneRecipients,
 } from "../../notifications";
+import {
+  normalizeMessagingPhone,
+  buildPhoneLookupCandidates,
+  looksLikePhoneIdentifier,
+  maskMessagingPhone,
+  buildOtpSmsAndWhatsAppMessage,
+} from "../../messaging-transport";
 import {
   WAEC_GRADING_LEGEND_TEXT,
   WAEC_GRADE_SCALE_TABLE,
@@ -2186,7 +2194,72 @@ D) 14`,
     passed++;
   }
 
-  console.log(`✅ ALL ${passed}/44 SECURITY & FUNCTIONAL REGRESSION TEST SUITES PASSED.`);
+  // =========================================================================
+  // SUITE 45: Phone Normalization, OTP Message Builder & Multi-Channel Dedupe
+  // =========================================================================
+  {
+    assert.equal(normalizeMessagingPhone("0803 123 4567"), "2348031234567");
+    assert.equal(normalizeMessagingPhone("+2348031234567"), "2348031234567");
+    assert.equal(normalizeMessagingPhone("8031234567"), "2348031234567");
+    assert.equal(normalizeMessagingPhone("08000000000"), "", "Placeholder phone must fail closed");
+    assert.equal(normalizeMessagingPhone("12345"), "", "Too-short phone must fail closed");
+
+    const candidates = buildPhoneLookupCandidates("08031234567");
+    assert.ok(candidates.includes("2348031234567"));
+    assert.ok(candidates.includes("+2348031234567"));
+    assert.ok(candidates.includes("08031234567"));
+
+    assert.equal(looksLikePhoneIdentifier("08031234567"), true);
+    assert.equal(looksLikePhoneIdentifier("WOFS-STU-2026-000001"), false);
+    assert.equal(looksLikePhoneIdentifier("parent@wofs.edu.ng"), false);
+    assert.match(maskMessagingPhone("08031234567") || "", /^\+234 803 \*\*\*\* 567$/);
+
+    const uniquePhones = normalizeUniquePhoneRecipients([
+      "08031234567",
+      "+2348031234567",
+      "08000000000",
+      "09051112222",
+    ]);
+    assert.deepEqual(uniquePhones, ["2348031234567", "2349051112222"]);
+
+    const waMsg = buildOtpSmsAndWhatsAppMessage({
+      purpose: "PASSWORD_RESET",
+      otpCode: "847291",
+    });
+    assert.match(waMsg, /847291/);
+    assert.match(waMsg, /15 minutes/i);
+    passed++;
+  }
+
+  // =========================================================================
+  // SUITE 46: WhatsApp & SMS OTP Auth Flow & Schema Parity
+  // =========================================================================
+  {
+    const rootDir = path.resolve(__dirname, "../../../..");
+    const authActions = fs.readFileSync(path.join(rootDir, "src", "app", "actions", "auth.ts"), "utf8");
+    const notificationsLib = fs.readFileSync(path.join(rootDir, "src", "lib", "notifications.ts"), "utf8");
+    const prismaSchema = fs.readFileSync(path.join(rootDir, "prisma", "schema.prisma"), "utf8");
+    const migrationSql = fs.readFileSync(
+      path.join(rootDir, "prisma", "migrations", "20261202_whatsapp_sms_otp_auth", "migration.sql"),
+      "utf8"
+    );
+    const registerPage = fs.readFileSync(path.join(rootDir, "src", "app", "portal", "register", "page.tsx"), "utf8");
+    const forgotPage = fs.readFileSync(path.join(rootDir, "src", "app", "portal", "forgot-password", "page.tsx"), "utf8");
+
+    assert.match(authActions, /dispatchOtpViaWhatsAppOrSms/);
+    assert.doesNotMatch(authActions, /from\s+"@\/lib\/email";\s*[\s\S]*\bsendEmail\b/);
+    assert.match(notificationsLib, /\[REDACTED_OTP_MESSAGE\]/);
+    assert.match(notificationsLib, /channel === "WHATSAPP"/);
+    assert.match(notificationsLib, /channel === "SMS"/);
+    assert.match(prismaSchema, /@@index\(\[phone, type\]\)/);
+    assert.match(prismaSchema, /@@index\(\[Phone\]\)/);
+    assert.match(migrationSql, /ADD COLUMN IF NOT EXISTS "Phone"/);
+    assert.match(registerPage, /otpChannel/);
+    assert.match(forgotPage, /WhatsApp First \(Auto SMS Failover\)/);
+    passed++;
+  }
+
+  console.log(`✅ ALL ${passed}/46 SECURITY & FUNCTIONAL REGRESSION TEST SUITES PASSED.`);
 }
 
 runSecurityRegressionSuite().catch((err) => {

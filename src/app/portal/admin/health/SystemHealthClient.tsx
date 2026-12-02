@@ -156,13 +156,15 @@ export default function SystemHealthClient({
 
         <div className="card" style={{ padding: "1.2rem" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.85rem", color: "var(--text-muted)" }}>
-            <FiMail /> Email Notification Transport
+            <FiMail /> Multi-Channel Notifications &amp; OTP
           </div>
-          <div style={{ fontSize: "1.15rem", fontWeight: 800, color: infra.emailTransport.configured ? "var(--status-success-text)" : "var(--status-warning-text)", marginTop: "0.35rem" }}>
-            {infra.emailTransport.provider}
+          <div style={{ fontSize: "1.1rem", fontWeight: 800, color: infra.messagingTransport?.anyMessagingConfigured || infra.emailTransport.configured ? "var(--status-success-text)" : "var(--status-warning-text)", marginTop: "0.35rem" }}>
+            WA/SMS: {infra.messagingTransport?.anyMessagingConfigured ? "READY" : "UNCONFIGURED"} · Email: {infra.emailTransport.provider}
           </div>
           <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
             Sent: {report.notifications.stats.SENT} · Failed: {report.notifications.stats.FAILED} · Pending: {report.notifications.stats.PENDING}
+            {infra.messagingTransport?.termiiConfigured ? ` · Termii (${infra.messagingTransport.termiiOtpChannel})` : ""}
+            {infra.messagingTransport?.metaWhatsAppConfigured ? " · Meta Cloud WA" : ""}
           </div>
         </div>
 
@@ -251,7 +253,7 @@ export default function SystemHealthClient({
               {report.notifications.attentionQueue.map((n: any) => (
                 <div key={n.id} style={{ border: "1px solid var(--border-primary)", borderRadius: "var(--radius-sm)", padding: "0.75rem", fontSize: "0.82rem" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
-                    <strong>{n.templateKey}</strong>
+                    <strong>[{n.channel || "EMAIL"}] {n.templateKey}</strong>
                     <span className="badge" style={{ background: "var(--status-error-bg)", color: "var(--status-error-text)" }}>{n.status}</span>
                   </div>
                   <div style={{ color: "var(--text-muted)", marginTop: "0.2rem" }}>
@@ -259,7 +261,7 @@ export default function SystemHealthClient({
                   </div>
                   {n.lastError && <div style={{ color: "var(--status-error-text)", marginTop: "0.25rem" }}>{n.lastError}</div>}
                   <button type="button" onClick={() => handleRetryNotify(n.id)} disabled={busy} className="btn btn-outline" style={{ marginTop: "0.45rem", padding: "0.25rem 0.6rem", fontSize: "0.76rem" }}>
-                    Retry Email
+                    Retry Delivery
                   </button>
                 </div>
               ))}

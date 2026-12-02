@@ -9,14 +9,35 @@ import Link from "next/link";
 
 function ResetPasswordContent() {
   const searchParams = useSearchParams();
-  const emailParam = searchParams.get("email") || "";
-  return <ResetPasswordForm key={emailParam} initialEmail={emailParam} />;
+  const initialIdentifier =
+    searchParams.get("identifier") || searchParams.get("email") || "";
+  const initialChannel =
+    (searchParams.get("channel") as "AUTO" | "WHATSAPP" | "SMS") || "AUTO";
+  const initialMasked = searchParams.get("masked") || "";
+  return (
+    <ResetPasswordForm
+      key={initialIdentifier}
+      initialIdentifier={initialIdentifier}
+      initialChannel={initialChannel}
+      initialMasked={initialMasked}
+    />
+  );
 }
 
-function ResetPasswordForm({ initialEmail }: { initialEmail: string }) {
+function ResetPasswordForm({
+  initialIdentifier,
+  initialChannel,
+  initialMasked,
+}: {
+  initialIdentifier: string;
+  initialChannel: string;
+  initialMasked: string;
+}) {
   const router = useRouter();
 
-  const [email, setEmail] = useState(initialEmail);
+  const [identifier, setIdentifier] = useState(initialIdentifier);
+  const [channelDisplay, setChannelDisplay] = useState(initialChannel || "WhatsApp / SMS");
+  const [maskedDisplay, setMaskedDisplay] = useState(initialMasked);
   const [otp, setOtp] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -26,9 +47,11 @@ function ResetPasswordForm({ initialEmail }: { initialEmail: string }) {
   const [success, setSuccess] = useState("");
   const [error, setError] = useState("");
 
-  // Resend code states & 30-second cooldown timer
   const [resendCooldown, setResendCooldown] = useState(30);
   const [resending, setResending] = useState(false);
+  const [resendChannel, setResendChannel] = useState<"AUTO" | "WHATSAPP" | "SMS">(
+    initialChannel === "SMS" ? "SMS" : initialChannel === "WHATSAPP" ? "WHATSAPP" : "AUTO"
+  );
   const [resendMsg, setResendMsg] = useState("");
 
   useEffect(() => {
@@ -39,16 +62,19 @@ function ResetPasswordForm({ initialEmail }: { initialEmail: string }) {
     return () => clearInterval(timer);
   }, [resendCooldown]);
 
-  const handleResendCode = async () => {
-    if (!email || resendCooldown > 0 || resending) return;
+  const handleResendCode = async (overrideChannel?: "AUTO" | "WHATSAPP" | "SMS") => {
+    if (!identifier || resendCooldown > 0 || resending) return;
     setResending(true);
     setResendMsg("");
     setError("");
 
+    const chosen = overrideChannel || resendChannel;
     try {
-      const res = await requestPasswordReset(email);
+      const res = await requestPasswordReset(identifier, chosen);
       if (res.success) {
-        setResendMsg("A fresh 6-digit code has been sent to your email!");
+        if (res.deliveredChannel) setChannelDisplay(res.deliveredChannel);
+        if (res.maskedDestination) setMaskedDisplay(res.maskedDestination);
+        setResendMsg(res.message || "A fresh 6-digit code has been sent via WhatsApp / SMS!");
         setResendCooldown(45);
       } else {
         setError(res.error || "Failed to resend code. Please try again.");
@@ -72,9 +98,9 @@ function ResetPasswordForm({ initialEmail }: { initialEmail: string }) {
       return;
     }
 
-    const result = await resetPassword(email, otp, password);
+    const result = await resetPassword(identifier, otp, password);
     if (result.success) {
-      setSuccess(result.message || "Success");
+      setSuccess(result.message || "Password reset successfully!");
       setTimeout(() => {
         router.push("/portal/login");
       }, 2000);
@@ -89,7 +115,8 @@ function ResetPasswordForm({ initialEmail }: { initialEmail: string }) {
       <div className={styles.loginCard}>
         <h1 className={styles.title}>Set New Password</h1>
         <p style={{ textAlign: "center", marginBottom: "1.25rem", color: "var(--text-secondary)", fontSize: "0.9rem" }}>
-          Enter the 6-digit code sent to <strong>{email || "your email"}</strong> and choose a new password.
+          Enter the 6-digit OTP sent via <strong>{channelDisplay}</strong> to{" "}
+          <strong>{maskedDisplay || identifier || "your registered contact"}</strong> and choose a new password.
         </p>
 
         {error && <div className={styles.error}>{error}</div>}
@@ -105,48 +132,82 @@ function ResetPasswordForm({ initialEmail }: { initialEmail: string }) {
         )}
 
         <form onSubmit={handleSubmit}>
-          {!initialEmail && (
+          {!initialIdentifier && (
             <div className={styles.formGroup}>
-              <label htmlFor="email" className={styles.label}>Email Address</label>
-              <input type="email" id="email" className={styles.input} value={email} onChange={(e) => setEmail(e.target.value)} required />
+              <label htmlFor="identifier" className={styles.label}>
+                Registered Phone Number or Email
+              </label>
+              <input
+                type="text"
+                id="identifier"
+                className={styles.input}
+                placeholder="e.g. 08031234567 or name@gmail.com"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                required
+              />
             </div>
           )}
 
           <div className={styles.formGroup}>
-            <label htmlFor="otp" className={styles.label}>6-Digit Reset Code</label>
-            <input 
-              type="text" 
-              id="otp" 
-              className={styles.input} 
+            <label htmlFor="otp" className={styles.label}>6-Digit WhatsApp / SMS Reset Code</label>
+            <input
+              type="text"
+              id="otp"
+              className={styles.input}
               placeholder="123456"
               value={otp}
               onChange={(e) => setOtp(e.target.value)}
               maxLength={6}
               style={{ textAlign: "center", fontSize: "1.5rem", letterSpacing: "6px", fontFamily: "monospace" }}
-              required 
+              required
             />
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "0.4rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "0.45rem", flexWrap: "wrap", gap: "0.4rem" }}>
               <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>Code expires in 15 minutes</span>
-              <button
-                type="button"
-                onClick={handleResendCode}
-                disabled={resendCooldown > 0 || resending}
-                style={{
-                  background: "none",
-                  border: "none",
-                  color: resendCooldown > 0 ? "var(--text-disabled)" : "var(--brand-accent)",
-                  fontSize: "0.8rem",
-                  fontWeight: 600,
-                  cursor: resendCooldown > 0 ? "default" : "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "0.3rem",
-                  padding: "0.2rem 0.4rem",
-                }}
-              >
-                <FiRefreshCw size={12} className={resending ? "animate-spin" : ""} />
-                {resendCooldown > 0 ? `Resend code (${resendCooldown}s)` : "Resend Code"}
-              </button>
+              <div style={{ display: "flex", gap: "0.6rem", alignItems: "center" }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResendChannel("WHATSAPP");
+                    handleResendCode("WHATSAPP");
+                  }}
+                  disabled={resendCooldown > 0 || resending}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: resendCooldown > 0 ? "var(--text-disabled)" : "var(--brand-accent)",
+                    fontSize: "0.78rem",
+                    fontWeight: 600,
+                    cursor: resendCooldown > 0 ? "default" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.25rem",
+                    padding: 0,
+                  }}
+                >
+                  <FiRefreshCw size={12} className={resending ? "animate-spin" : ""} />
+                  {resendCooldown > 0 ? `Resend (${resendCooldown}s)` : "Resend WhatsApp"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResendChannel("SMS");
+                    handleResendCode("SMS");
+                  }}
+                  disabled={resendCooldown > 0 || resending}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: resendCooldown > 0 ? "var(--text-disabled)" : "var(--brand-primary)",
+                    fontSize: "0.78rem",
+                    fontWeight: 600,
+                    cursor: resendCooldown > 0 ? "default" : "pointer",
+                    padding: 0,
+                  }}
+                >
+                  {resendCooldown > 0 ? "" : "Try SMS Instead"}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -179,11 +240,11 @@ function ResetPasswordForm({ initialEmail }: { initialEmail: string }) {
             <div style={{ display: "flex", gap: "0.4rem", alignItems: "center", fontWeight: "600", color: "var(--text-primary)", marginBottom: "0.2rem" }}>
               <FiInfo /> Need immediate assistance?
             </div>
-            If the email takes too long or you no longer have access to this email address, contact your <strong>Class Teacher</strong> or the <strong>School ICT Administrator</strong> to reset your password instantly.
+            If you no longer have access to the registered WhatsApp or SMS phone number, contact your <strong>Class Teacher</strong> or the <strong>School ICT Administrator</strong> for a manual reset.
           </div>
-          
+
           <div className={styles.footerLinks} style={{ marginTop: "1rem" }}>
-            <Link href="/portal/login" className={styles.link}>← Back to Login</Link>
+            <Link href="/portal/login" className={styles.link}>&larr; Back to Login</Link>
           </div>
         </form>
       </div>

@@ -57,6 +57,11 @@ function RegisterFormContent() {
   const [preferredName, setPreferredName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [otpChannel, setOtpChannel] = useState<"AUTO" | "WHATSAPP" | "SMS">("AUTO");
+  const [otpDeliveryInfo, setOtpDeliveryInfo] = useState<{
+    channel?: string;
+    destination?: string;
+  } | null>(null);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -116,7 +121,7 @@ function RegisterFormContent() {
         setValidatedStudent(res.invitation.student);
         setPreferredName(res.invitation.student.fullName);
         setInviteStep(2);
-        setSuccess("Invitation verified! Confirm your school record and verify your email below.");
+        setSuccess("Invitation verified! Confirm your school record and verify your phone number via WhatsApp/SMS OTP below.");
       } else {
         setError(res.error || "Invalid or expired invitation code.");
       }
@@ -208,7 +213,7 @@ function RegisterFormContent() {
       setValidatedStudent(res.invitation.student);
       setPreferredName(res.invitation.student.fullName);
       setInviteStep(2);
-      setSuccess("Invitation verified! Confirm your school record and verify your email below.");
+      setSuccess("Invitation verified! Confirm your school record and enter your WhatsApp/SMS phone number below.");
     } else {
       setError(res.error || "Invalid or expired invitation code.");
     }
@@ -237,11 +242,16 @@ function RegisterFormContent() {
       inviteCodeOrToken: inviteCode,
       email,
       phone,
+      otpChannel,
     });
     setLoading(false);
 
     if (res.success) {
-      setSuccess(res.message || "Verification code sent!");
+      setOtpDeliveryInfo({
+        channel: res.deliveredChannel || otpChannel,
+        destination: res.maskedDestination,
+      });
+      setSuccess(res.message || "Verification code sent via WhatsApp / SMS!");
       setInviteStep(3);
     } else {
       setError(res.error || "Failed to send verification code.");
@@ -573,13 +583,13 @@ function RegisterFormContent() {
 
                 <div className={styles.formGroup}>
                   <label htmlFor="email" className={styles.label}>
-                    Portal Login &amp; Verification Email *
+                    Portal Login Email Address *
                   </label>
                   <input
                     type="email"
                     id="email"
                     className={styles.input}
-                    placeholder="Parent or student email address"
+                    placeholder="Used for portal sign-in (e.g. parent@gmail.com)"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
@@ -588,7 +598,7 @@ function RegisterFormContent() {
 
                 <div className={styles.formGroup}>
                   <label htmlFor="phone" className={styles.label}>
-                    Parent / Guardian Phone (WhatsApp &amp; SMS) *
+                    Parent / Guardian Phone (WhatsApp &amp; SMS OTP) *
                   </label>
                   <input
                     type="tel"
@@ -599,6 +609,25 @@ function RegisterFormContent() {
                     onChange={(e) => setPhone(e.target.value)}
                     required
                   />
+                  <small style={{ color: "var(--text-muted)", fontSize: "0.76rem" }}>
+                    Your 6-digit verification code will be sent directly to this number via WhatsApp / SMS.
+                  </small>
+                </div>
+
+                <div className={styles.formGroup}>
+                  <label htmlFor="otpChannel" className={styles.label}>
+                    OTP Delivery Method
+                  </label>
+                  <select
+                    id="otpChannel"
+                    className={styles.input}
+                    value={otpChannel}
+                    onChange={(e) => setOtpChannel(e.target.value as "AUTO" | "WHATSAPP" | "SMS")}
+                  >
+                    <option value="AUTO">WhatsApp First (Auto SMS Failover)</option>
+                    <option value="WHATSAPP">WhatsApp Priority</option>
+                    <option value="SMS">Direct SMS Priority (DND Bypass)</option>
+                  </select>
                 </div>
 
                 <div className={styles.formGroup}>
@@ -676,9 +705,24 @@ function RegisterFormContent() {
 
             {inviteStep === 3 && validatedStudent && (
               <form onSubmit={handleCompleteClaim}>
+                <div
+                  style={{
+                    background: "var(--status-info-bg)",
+                    border: "1px solid var(--status-info-border)",
+                    color: "var(--status-info-text)",
+                    borderRadius: "var(--radius-sm)",
+                    padding: "0.75rem 0.9rem",
+                    marginBottom: "1rem",
+                    fontSize: "0.84rem",
+                  }}
+                >
+                  Verification code sent via <strong>{otpDeliveryInfo?.channel || "WhatsApp / SMS"}</strong>
+                  {otpDeliveryInfo?.destination ? ` to ${otpDeliveryInfo.destination}` : ""}. Enter the 6-digit code below.
+                </div>
+
                 <div className={styles.formGroup}>
                   <label htmlFor="otp" className={styles.label}>
-                    Enter 6-Digit Verification Code *
+                    Enter 6-Digit WhatsApp / SMS Verification Code *
                   </label>
                   <input
                     type="text"
@@ -696,6 +740,56 @@ function RegisterFormContent() {
                     }}
                     required
                   />
+                  <div style={{ display: "flex", gap: "0.85rem", justifyContent: "flex-end", marginTop: "0.4rem", fontSize: "0.78rem" }}>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={async () => {
+                        setLoading(true);
+                        setError("");
+                        const res = await sendInvitationGuardianOtp({
+                          inviteCodeOrToken: inviteCode,
+                          email,
+                          phone,
+                          otpChannel: "WHATSAPP",
+                        });
+                        setLoading(false);
+                        if (res.success) {
+                          setOtpDeliveryInfo({ channel: res.deliveredChannel, destination: res.maskedDestination });
+                          setSuccess(res.message || "Fresh code sent via WhatsApp!");
+                        } else {
+                          setError(res.error || "Failed to resend WhatsApp OTP.");
+                        }
+                      }}
+                      style={{ background: "none", border: "none", color: "var(--brand-primary)", cursor: "pointer", fontWeight: 700, padding: 0 }}
+                    >
+                      Resend WhatsApp
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={async () => {
+                        setLoading(true);
+                        setError("");
+                        const res = await sendInvitationGuardianOtp({
+                          inviteCodeOrToken: inviteCode,
+                          email,
+                          phone,
+                          otpChannel: "SMS",
+                        });
+                        setLoading(false);
+                        if (res.success) {
+                          setOtpDeliveryInfo({ channel: res.deliveredChannel, destination: res.maskedDestination });
+                          setSuccess(res.message || "Fresh code sent via SMS!");
+                        } else {
+                          setError(res.error || "Failed to resend SMS OTP.");
+                        }
+                      }}
+                      style={{ background: "none", border: "none", color: "var(--brand-accent)", cursor: "pointer", fontWeight: 700, padding: 0 }}
+                    >
+                      Try SMS Instead
+                    </button>
+                  </div>
                 </div>
 
                 {/* Optional Identity Verification Snapshot (Stored separately from Profile Picture) */}

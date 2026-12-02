@@ -132,7 +132,35 @@ export function evaluateProductionEnvReadiness(
     });
   }
 
-  // 4. Paystack Webhook & Keys
+  // 4. WhatsApp & SMS OTP Gateways (Primary Auth & Parent Alerts)
+  const hasTermii = Boolean(env.TERMII_API_KEY?.trim());
+  const hasMetaWa = Boolean(env.WHATSAPP_API_TOKEN?.trim() && env.WHATSAPP_PHONE_NUMBER_ID?.trim());
+  const hasTwilio = Boolean(
+    env.TWILIO_ACCOUNT_SID?.trim() && env.TWILIO_AUTH_TOKEN?.trim() && env.TWILIO_FROM_NUMBER?.trim()
+  );
+
+  if (!hasTermii && !hasMetaWa && !hasTwilio) {
+    items.push({
+      id: "messaging_otp_gateway",
+      label: "WhatsApp / SMS OTP Gateway",
+      severity: "WARN",
+      detail:
+        "No SMS/WhatsApp provider configured yet. Set TERMII_API_KEY (for DND SMS + WhatsApp) and/or WHATSAPP_API_TOKEN + WHATSAPP_PHONE_NUMBER_ID.",
+    });
+  } else {
+    const activeProviders: string[] = [];
+    if (hasMetaWa) activeProviders.push("Meta WhatsApp Cloud");
+    if (hasTermii) activeProviders.push(`Termii (${env.TERMII_OTP_CHANNEL || "dnd"} OTP + WhatsApp)`);
+    if (hasTwilio) activeProviders.push("Twilio SMS");
+    items.push({
+      id: "messaging_otp_gateway",
+      label: "WhatsApp / SMS OTP Gateway",
+      severity: "PASS",
+      detail: `Configured: ${activeProviders.join(" + ")}.`,
+    });
+  }
+
+  // 5. Paystack Webhook & Keys
   const paystackSecret = env.PAYSTACK_SECRET_KEY?.trim() || "";
   const paystackPublic = env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY?.trim() || "";
   if (!paystackSecret || paystackSecret === "sk_test_mocked_key") {

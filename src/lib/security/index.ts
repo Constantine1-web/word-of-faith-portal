@@ -9,6 +9,7 @@ import { rateLimit } from "../rateLimit";
 export const SAFE_USER_SELECT = {
   UserID: true,
   Email: true,
+  Phone: true,
   RoleID: true,
   IsActive: true,
   Capabilities: true,

@@ -3,7 +3,16 @@
 import prisma from "@/lib/db";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { sendEmail, sendDirectStudentCommunication } from "@/lib/email";
+import { sendDirectStudentCommunication } from "@/lib/email";
+import { dispatchOtpViaWhatsAppOrSms } from "@/lib/notifications";
+import {
+  normalizeMessagingPhone,
+  buildPhoneLookupCandidates,
+  looksLikePhoneIdentifier,
+  maskMessagingPhone,
+  buildOtpSmsAndWhatsAppMessage,
+  type OtpDeliveryPreference,
+} from "@/lib/messaging-transport";
 import { headers } from "next/headers";
 import { rateLimit } from "@/lib/rateLimit";
 import {
@@ -33,7 +42,13 @@ function validatePasswordStrength(password: string) {
   return hasLetter && hasNumber && hasSpecial && password.length >= 8 && password.length <= 128;
 }
 
-export async function initiateRegistration(admissionNo: string, email: string, claimCode?: string) {
+export async function initiateRegistration(
+  admissionNo: string,
+  email: string,
+  claimCode?: string,
+  phone?: string,
+  otpChannel: OtpDeliveryPreference = "AUTO"
+) {
   try {
     const cleanAdmissionNo = (admissionNo || "").trim();
     const cleanEmail = (email || "").trim().toLowerCase();
@@ -126,61 +141,102 @@ export async function initiateRegistration(admissionNo: string, email: string, c
       return { success: false, error: "This Email Address is already registered to another portal account." };
     }
 
-    // 3. Generate CSPRNG 6-digit OTP and store SHA-256 hash bound to student.AdmissionNo + OTP
+    // 3. Resolve phone for WhatsApp/SMS primary OTP verification
+    const normalizedPhone =
+      normalizeMessagingPhone(phone) || normalizeMessagingPhone(student.ParentContact);
+
+    // 4. Generate CSPRNG 6-digit OTP and store SHA-256 hash bound to student.AdmissionNo + OTP
     const otp = generateSecureOtp6();
     const otpHash = hashTokenSha256(`${student.AdmissionNo.toUpperCase()}:${otp}`);
     const expires = new Date(Date.now() + 15 * 60 * 1000); // 15 mins
 
     // Upsert token & reset attempt counter
     await prisma.verificationToken.deleteMany({
-      where: { email: cleanEmail, type: "EMAIL_VERIFICATION" },
+      where: {
+        OR: [
+          { email: cleanEmail, type: "EMAIL_VERIFICATION" },
+          ...(normalizedPhone ? [{ phone: normalizedPhone, type: "EMAIL_VERIFICATION" }] : []),
+        ],
+      },
     });
     await clearOtpAttempts(cleanEmail, "EMAIL_VERIFICATION");
 
-    await prisma.verificationToken.create({
+    const tokenRow = await prisma.verificationToken.create({
       data: {
         email: cleanEmail,
+        phone: normalizedPhone || null,
+        channel: otpChannel === "SMS" ? "SMS" : "WHATSAPP",
         token: otpHash,
         type: "EMAIL_VERIFICATION",
         expires,
       },
     });
 
-    const safeStudentDisplay = escapeHtml(student.PreferredName || student.AdmissionNo);
+    const studentDisplay = student.PreferredName || student.AdmissionNo;
+    const safeStudentDisplay = escapeHtml(studentDisplay);
 
-    // Send email directly
-    const emailRes = await sendEmail({
-      to: cleanEmail,
-      subject: "Word of Faith Schools — Email Verification Code",
-      html: `
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 540px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; background: #ffffff;">
-          <div style="background: #143424; color: #ffffff; padding: 22px 26px; border-bottom: 3px solid #D4AF37;">
-            <h2 style="margin: 0; font-size: 19px;">Word of Faith Group of Schools</h2>
-            <p style="margin: 4px 0 0; font-size: 13px; color: #d1fae5;">Student Portal Registration</p>
-          </div>
-          <div style="padding: 26px; color: #1f2937; line-height: 1.6;">
-            <p style="margin-top: 0;">Welcome to Word of Faith Schools!</p>
-            <p>Your 6-digit portal registration verification code for <strong>${safeStudentDisplay}</strong> is:</p>
-            <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 18px; text-align: center; margin: 22px 0;">
-              <h1 style="letter-spacing: 8px; color: #143424; margin: 10px 0; font-size: 34px; font-family: monospace;">${otp}</h1>
-              <span style="font-size: 12px; color: #64748b;">This code expires in 15 minutes.</span>
-            </div>
-            <p style="font-size: 13px; color: #64748b;">If you did not request this registration, please contact the school administration.</p>
-            <p style="margin-bottom: 0;">Warm regards,<br/><strong>Portal Administration</strong><br/>Word of Faith Group of Schools</p>
-          </div>
-        </div>
-      `,
+    const smsWaText = buildOtpSmsAndWhatsAppMessage({
+      purpose: "REGISTRATION_CLAIM",
+      otpCode: otp,
+      studentName: studentDisplay,
+      admissionNo: student.AdmissionNo,
     });
 
-    if (!emailRes.success) {
-      console.error("[Auth] Registration OTP email failed:", (emailRes as any).error);
+    const fallbackHtml = `
+      <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 540px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; background: #ffffff;">
+        <div style="background: #143424; color: #ffffff; padding: 22px 26px; border-bottom: 3px solid #D4AF37;">
+          <h2 style="margin: 0; font-size: 19px;">Word of Faith Group of Schools</h2>
+          <p style="margin: 4px 0 0; font-size: 13px; color: #d1fae5;">Student Portal Registration</p>
+        </div>
+        <div style="padding: 26px; color: #1f2937; line-height: 1.6;">
+          <p style="margin-top: 0;">Welcome to Word of Faith Schools!</p>
+          <p>Your 6-digit portal registration verification code for <strong>${safeStudentDisplay}</strong> is:</p>
+          <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 18px; text-align: center; margin: 22px 0;">
+            <h1 style="letter-spacing: 8px; color: #143424; margin: 10px 0; font-size: 34px; font-family: monospace;">${otp}</h1>
+            <span style="font-size: 12px; color: #64748b;">This code expires in 15 minutes.</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const otpRes = await dispatchOtpViaWhatsAppOrSms({
+      phone: normalizedPhone,
+      otpCode: otp,
+      message: smsWaText,
+      preferredChannel: otpChannel,
+      templateKey: "STUDENT_REGISTER_OTP",
+      subject: "Word of Faith Schools — Verification Code",
+      fallbackEmail: cleanEmail,
+      fallbackHtml,
+      metadata: { admissionNo: student.AdmissionNo },
+    });
+
+    if (!otpRes.success) {
+      await prisma.verificationToken.delete({ where: { id: tokenRow.id } }).catch(() => {});
       return {
         success: false,
-        error: "Unable to send verification email. Mail server is currently unreachable. Please try again shortly.",
+        error:
+          "Unable to deliver verification OTP via WhatsApp or SMS right now. Verify the guardian phone number and gateway configuration or contact school administration.",
       };
     }
 
-    return { success: true, message: `Verification code sent to ${cleanEmail}. Please check your inbox and spam folder.` };
+    if (otpRes.deliveredChannel && otpRes.deliveredChannel !== tokenRow.channel) {
+      await prisma.verificationToken
+        .update({ where: { id: tokenRow.id }, data: { channel: otpRes.deliveredChannel } })
+        .catch(() => {});
+    }
+
+    const maskedDest =
+      otpRes.deliveredChannel === "EMAIL"
+        ? maskEmailAddress(cleanEmail) || cleanEmail
+        : maskMessagingPhone(normalizedPhone) || "your registered phone";
+
+    return {
+      success: true,
+      deliveredChannel: otpRes.deliveredChannel,
+      maskedDestination: maskedDest,
+      message: `Verification code sent via ${otpRes.deliveredChannel} to ${maskedDest}.`,
+    };
   } catch (error: any) {
     console.error("Init registration error:", error);
     return { success: false, error: "Internal server error" };
@@ -239,13 +295,14 @@ export async function verifyRegistration(
     }
 
     // Look up active verification token for this email
+    const phoneCandidates = buildPhoneLookupCandidates(phone);
     const tokenRecord = await prisma.verificationToken.findFirst({
       where: {
-        email: {
-          equals: cleanEmail,
-          mode: "insensitive",
-        },
         type: "EMAIL_VERIFICATION",
+        OR: [
+          { email: { equals: cleanEmail, mode: "insensitive" } },
+          ...(phoneCandidates.length > 0 ? [{ phone: { in: phoneCandidates } }] : []),
+        ],
       },
       orderBy: { createdAt: "desc" },
     });
@@ -283,14 +340,16 @@ export async function verifyRegistration(
     if (!studentRole) return { success: false, error: "System Error: Role not found." };
 
     const finalPhone = cleanPhone || student.ParentContact || "";
+    const normalizedUserPhone = normalizeMessagingPhone(finalPhone) || null;
     const finalName = preferredName.trim() || student.PreferredName || student.AdmissionNo;
 
     if (student.UserID && student.User) {
-      // Pre-provisioned user profile: update password & activate with registration email
+      // Pre-provisioned user profile: update password & activate with registration email + phone
       await prisma.user.update({
         where: { UserID: student.UserID },
         data: {
           Email: cleanEmail,
+          ...(normalizedUserPhone ? { Phone: normalizedUserPhone } : {}),
           PasswordHash: hashedPassword,
           IsActive: true,
         },
@@ -307,10 +366,11 @@ export async function verifyRegistration(
         },
       });
     } else {
-      // Fresh claim: create user with registration email and link to student
+      // Fresh claim: create user with registration email + phone and link to student
       const newUser = await prisma.user.create({
         data: {
           Email: cleanEmail,
+          Phone: normalizedUserPhone,
           PasswordHash: hashedPassword,
           RoleID: studentRole.RoleID,
           IsActive: true,
@@ -359,11 +419,17 @@ export async function verifyRegistration(
   }
 }
 
-export async function requestPasswordReset(identifier: string) {
+export async function requestPasswordReset(
+  identifier: string,
+  otpChannel: OtpDeliveryPreference = "AUTO"
+) {
   try {
     const cleanInput = (identifier || "").trim();
     if (!cleanInput) {
-      return { success: false, error: "Please enter your email address or registration number." };
+      return {
+        success: false,
+        error: "Please enter your Phone Number, Email Address, or WOFS Student ID.",
+      };
     }
 
     const headersList = await headers();
@@ -376,35 +442,50 @@ export async function requestPasswordReset(identifier: string) {
       return { success: false, error: "Too many reset attempts. Please wait a few minutes." };
     }
 
-    // 1. Look for user by email (case-insensitive)
-    let user = await prisma.user.findFirst({
-      where: {
-        Email: {
-          equals: normalized,
-          mode: "insensitive",
-        },
-      },
-    });
+    // 1. Resolve User by Email, Phone Number, or WOFS Student ID
+    let user: any = null;
+    let resolvedPhone = "";
 
-    let targetEmail = user?.Email?.toLowerCase().trim();
-
-    // 2. If not found by email, check if input is a Student Admission Number (e.g. WOF/2026/045 or WOFS/...)
-    if (!user) {
-      const student = await prisma.student.findFirst({
-        where: {
-          AdmissionNo: {
-            equals: cleanInput,
-            mode: "insensitive",
-          },
-        },
-        include: {
-          User: true,
-        },
+    if (cleanInput.includes("@")) {
+      user = await prisma.user.findFirst({
+        where: { Email: { equals: normalized, mode: "insensitive" } },
+        include: { Student: true, ParentProfile: true },
       });
-
+    } else if (looksLikePhoneIdentifier(cleanInput)) {
+      const phoneCandidates = buildPhoneLookupCandidates(cleanInput);
+      user = await prisma.user.findFirst({
+        where: { Phone: { in: phoneCandidates } },
+        include: { Student: true, ParentProfile: true },
+      });
+      if (!user) {
+        const studentByPhone = await prisma.student.findFirst({
+          where: {
+            ParentContact: { in: phoneCandidates },
+            UserID: { not: null },
+          },
+          include: { User: { include: { Student: true, ParentProfile: true } } },
+        });
+        if (studentByPhone?.User) {
+          user = studentByPhone.User;
+        }
+      }
+      if (!user) {
+        const parentByPhone = await prisma.parent.findFirst({
+          where: { Phone: { in: phoneCandidates } },
+          include: { User: { include: { Student: true, ParentProfile: true } } },
+        });
+        if (parentByPhone?.User) {
+          user = parentByPhone.User;
+        }
+      }
+      resolvedPhone = normalizeMessagingPhone(cleanInput);
+    } else {
+      const student = await prisma.student.findFirst({
+        where: { AdmissionNo: { equals: cleanInput, mode: "insensitive" } },
+        include: { User: { include: { Student: true, ParentProfile: true } } },
+      });
       if (student?.User) {
         user = student.User;
-        targetEmail = student.User.Email.toLowerCase().trim();
       } else if (student && !student.UserID) {
         return {
           success: false,
@@ -413,12 +494,21 @@ export async function requestPasswordReset(identifier: string) {
       }
     }
 
+    const targetEmail = user?.Email?.toLowerCase().trim() || "";
+    const targetPhone =
+      normalizeMessagingPhone(user?.Phone) ||
+      normalizeMessagingPhone(user?.Student?.ParentContact) ||
+      normalizeMessagingPhone(user?.ParentProfile?.Phone) ||
+      resolvedPhone;
+
     // Uniform response when account is not found to prevent user enumeration
     if (!user || !targetEmail) {
       return {
         success: true,
+        identifier: cleanInput,
         email: normalized.includes("@") ? normalized : "",
-        message: "If an active account matches that identifier, a 6-digit reset code has been dispatched to the registered email address.",
+        message:
+          "If an active account matches that identifier, a 6-digit reset code has been dispatched via WhatsApp / SMS to your registered contact.",
       };
     }
 
@@ -427,63 +517,90 @@ export async function requestPasswordReset(identifier: string) {
     const expires = new Date(Date.now() + 15 * 60 * 1000); // 15 mins
 
     await prisma.verificationToken.deleteMany({
-      where: { email: targetEmail, type: "PASSWORD_RESET" },
+      where: {
+        OR: [
+          { email: targetEmail, type: "PASSWORD_RESET" },
+          ...(targetPhone ? [{ phone: targetPhone, type: "PASSWORD_RESET" }] : []),
+        ],
+      },
     });
     await clearOtpAttempts(targetEmail, "PASSWORD_RESET");
 
-    await prisma.verificationToken.create({
+    const tokenRow = await prisma.verificationToken.create({
       data: {
         email: targetEmail,
+        phone: targetPhone || null,
+        channel: otpChannel === "SMS" ? "SMS" : "WHATSAPP",
         token: otpHash,
         type: "PASSWORD_RESET",
         expires,
       },
     });
 
-    const safeTargetEmail = escapeHtml(targetEmail);
-
-    // Send email directly
-    const emailResult = await sendEmail({
-      to: targetEmail,
-      subject: "Word of Faith Schools — Password Reset Code",
-      html: `
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 540px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; background: #ffffff;">
-          <div style="background: #143424; color: #ffffff; padding: 22px 26px; border-bottom: 3px solid #D4AF37;">
-            <h2 style="margin: 0; font-size: 19px;">Word of Faith Group of Schools</h2>
-            <p style="margin: 4px 0 0; font-size: 13px; color: #d1fae5;">Student & Staff Portal Security</p>
-          </div>
-          <div style="padding: 26px; color: #1f2937; line-height: 1.6;">
-            <p style="margin-top: 0;">Hello,</p>
-            <p>You requested a password reset code for your Word of Faith Schools portal account (<strong>${safeTargetEmail}</strong>).</p>
-            <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 18px; text-align: center; margin: 22px 0;">
-              <span style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #166534; font-weight: bold;">Your 6-Digit Password Reset Code</span>
-              <h1 style="letter-spacing: 8px; color: #143424; margin: 10px 0; font-size: 34px; font-family: monospace;">${otp}</h1>
-              <span style="font-size: 12px; color: #64748b;">This code expires in 15 minutes.</span>
-            </div>
-            <p style="font-size: 13px; color: #64748b;">If you did not request this, please ignore this email or contact the school office if you suspect unauthorized access.</p>
-            <p style="margin-bottom: 0;">Warm regards,<br/><strong>Portal Administration</strong><br/>Word of Faith Group of Schools</p>
-          </div>
-        </div>
-      `,
+    const smsWaText = buildOtpSmsAndWhatsAppMessage({
+      purpose: "PASSWORD_RESET",
+      otpCode: otp,
     });
 
-    if (!emailResult.success) {
-      console.error("[Auth] Password reset email dispatch failed:", (emailResult as any).error);
+    const safeTargetEmail = escapeHtml(targetEmail);
+    const fallbackHtml = `
+      <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 540px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; background: #ffffff;">
+        <div style="background: #143424; color: #ffffff; padding: 22px 26px; border-bottom: 3px solid #D4AF37;">
+          <h2 style="margin: 0; font-size: 19px;">Word of Faith Group of Schools</h2>
+          <p style="margin: 4px 0 0; font-size: 13px; color: #d1fae5;">Student & Staff Portal Security</p>
+        </div>
+        <div style="padding: 26px; color: #1f2937; line-height: 1.6;">
+          <p style="margin-top: 0;">Hello,</p>
+          <p>You requested a password reset code for your Word of Faith Schools portal account (<strong>${safeTargetEmail}</strong>).</p>
+          <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 18px; text-align: center; margin: 22px 0;">
+            <span style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #166534; font-weight: bold;">Your 6-Digit Password Reset Code</span>
+            <h1 style="letter-spacing: 8px; color: #143424; margin: 10px 0; font-size: 34px; font-family: monospace;">${otp}</h1>
+            <span style="font-size: 12px; color: #64748b;">This code expires in 15 minutes.</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const otpDispatch = await dispatchOtpViaWhatsAppOrSms({
+      phone: targetPhone,
+      otpCode: otp,
+      message: smsWaText,
+      preferredChannel: otpChannel,
+      templateKey: "PASSWORD_RESET_OTP",
+      subject: "Word of Faith Schools — Password Reset Code",
+      fallbackEmail: targetEmail,
+      fallbackHtml,
+      metadata: { userId: user.UserID },
+    });
+
+    if (!otpDispatch.success) {
+      await prisma.verificationToken.delete({ where: { id: tokenRow.id } }).catch(() => {});
       return {
         success: false,
-        error: "Unable to dispatch email. The mail server could not be reached. Please check your network or try again shortly.",
+        error: targetPhone
+          ? "Unable to deliver your reset OTP via WhatsApp or SMS right now. Please try again or contact School ICT Admin."
+          : "No WhatsApp/SMS phone number is linked to this account and email delivery is unreachable. Please contact School ICT Admin.",
       };
     }
 
-    // Mask email for student privacy if they entered registration number
-    const atIndex = targetEmail.indexOf("@");
-    const maskedEmail =
-      atIndex > 2 ? `${targetEmail.slice(0, 2)}***${targetEmail.slice(atIndex - 1)}` : targetEmail;
+    if (otpDispatch.deliveredChannel && otpDispatch.deliveredChannel !== tokenRow.channel) {
+      await prisma.verificationToken
+        .update({ where: { id: tokenRow.id }, data: { channel: otpDispatch.deliveredChannel } })
+        .catch(() => {});
+    }
+
+    const maskedEmail = maskEmailAddress(targetEmail) || targetEmail;
+    const maskedPhone = maskMessagingPhone(targetPhone);
+    const channelUsed = otpDispatch.deliveredChannel || "WHATSAPP";
+    const destinationDisplay = channelUsed === "EMAIL" ? maskedEmail : (maskedPhone || "your registered phone");
 
     return {
       success: true,
+      identifier: targetPhone || targetEmail,
       email: targetEmail,
-      message: `A 6-digit reset code has been sent to ${maskedEmail}. Please check your inbox and spam folder.`,
+      maskedDestination: destinationDisplay,
+      deliveredChannel: channelUsed,
+      message: `A 6-digit password reset code has been sent via ${channelUsed} to ${destinationDisplay}.`,
     };
   } catch (error) {
     console.error("Forgot password error", error);
@@ -491,16 +608,18 @@ export async function requestPasswordReset(identifier: string) {
   }
 }
 
-export async function resetPassword(email: string, otp: string, newPassword: string) {
+export async function resetPassword(identifier: string, otp: string, newPassword: string) {
   try {
-    const cleanEmail = (email || "").trim().toLowerCase();
+    const cleanInput = (identifier || "").trim();
+    const cleanEmail = cleanInput.toLowerCase();
     const cleanOtp = (otp || "").trim();
+    const phoneCandidates = buildPhoneLookupCandidates(cleanInput);
 
     const headersList = await headers();
     const ip = extractClientIp(headersList);
     const rlIp = await rateLimit(`reset_verify:${ip}`, 5, 300); // 5 attempts per 5 mins
-    const rlEmail = await rateLimit(`reset_verify:email:${cleanEmail}`, 5, 300);
-    if (!rlIp.success || !rlEmail.success) {
+    const rlAcct = await rateLimit(`reset_verify:acct:${cleanEmail}`, 5, 300);
+    if (!rlIp.success || !rlAcct.success) {
       return { success: false, error: "Too many reset attempts. Please wait." };
     }
 
@@ -513,17 +632,17 @@ export async function resetPassword(email: string, otp: string, newPassword: str
 
     const tokenRecord = await prisma.verificationToken.findFirst({
       where: {
-        email: {
-          equals: cleanEmail,
-          mode: "insensitive",
-        },
         type: "PASSWORD_RESET",
+        OR: [
+          { email: { equals: cleanEmail, mode: "insensitive" } },
+          ...(phoneCandidates.length > 0 ? [{ phone: { in: phoneCandidates } }] : []),
+        ],
       },
       orderBy: { createdAt: "desc" },
     });
 
     if (!tokenRecord) {
-      return { success: false, error: "Invalid reset code. Please check the code sent to your email." };
+      return { success: false, error: "Invalid reset code. Please request a fresh verification code." };
     }
 
     if (new Date() > tokenRecord.expires) {
@@ -535,7 +654,7 @@ export async function resetPassword(email: string, otp: string, newPassword: str
     const otpValid = timingSafeCompare(tokenRecord.token, expectedHash);
 
     if (!otpValid) {
-      const attemptState = await incrementOtpAttemptAndCheckLocked(cleanEmail, "PASSWORD_RESET", 5, 900);
+      const attemptState = await incrementOtpAttemptAndCheckLocked(tokenRecord.email, "PASSWORD_RESET", 5, 900);
       if (attemptState.locked) {
         await prisma.verificationToken.delete({ where: { id: tokenRecord.id } }).catch(() => {});
         return {
@@ -543,13 +662,13 @@ export async function resetPassword(email: string, otp: string, newPassword: str
           error: "Too many invalid reset code attempts. Your reset code has been invalidated; please request a new one.",
         };
       }
-      return { success: false, error: "Invalid reset code. Please check the code sent to your email." };
+      return { success: false, error: "Invalid reset code. Please double-check the 6-digit OTP and try again." };
     }
 
     const user = await prisma.user.findFirst({
       where: {
         Email: {
-          equals: cleanEmail,
+          equals: tokenRecord.email,
           mode: "insensitive",
         },
       },
@@ -571,7 +690,7 @@ export async function resetPassword(email: string, otp: string, newPassword: str
     });
 
     await prisma.verificationToken.delete({ where: { id: tokenRecord.id } }).catch(() => {});
-    await clearOtpAttempts(cleanEmail, "PASSWORD_RESET");
+    await clearOtpAttempts(tokenRecord.email, "PASSWORD_RESET");
 
     return { success: true, message: "Password reset successfully! You can now log in with your new password." };
   } catch (error) {
@@ -771,17 +890,19 @@ export async function validateRegistrationInvitation(inviteCodeOrToken: string) 
 
 /**
  * Step 2 of Invitation Claiming:
- * Sends a 6-digit verification OTP to the guardian/student email address and binds it to the invitation.
+ * Sends a 6-digit verification OTP primarily via WhatsApp / DND SMS (with email fallback
+ * only if messaging gateways are unavailable) and binds it to the invitation.
  */
 export async function sendInvitationGuardianOtp(params: {
   inviteCodeOrToken: string;
   email: string;
   phone?: string;
+  otpChannel?: OtpDeliveryPreference;
 }) {
   try {
     const cleanEmail = (params.email || "").trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes("@")) {
-      return { success: false, error: "Please provide a valid email address to receive your verification code." };
+      return { success: false, error: "Please provide a valid email address for portal account login." };
     }
 
     const headersList = await headers();
@@ -797,6 +918,15 @@ export async function sendInvitationGuardianOtp(params: {
     }
 
     const { claim, student } = resolved;
+
+    const targetPhone =
+      normalizeMessagingPhone(params.phone) || normalizeMessagingPhone(student.ParentContact);
+    if (!targetPhone) {
+      return {
+        success: false,
+        error: "Please provide a valid Nigerian or international phone number to receive your WhatsApp / SMS verification OTP.",
+      };
+    }
 
     // Ensure email is not already bound to another User account
     const existingUser = await prisma.user.findFirst({
@@ -818,15 +948,23 @@ export async function sendInvitationGuardianOtp(params: {
     const otp = generateSecureOtp6();
     const boundHash = hashTokenSha256(`INVITE:${claim.id}:${cleanEmail}:${otp}`);
     const expires = new Date(Date.now() + 15 * 60 * 1000);
+    const prefChannel: OtpDeliveryPreference = params.otpChannel || "AUTO";
 
     await prisma.verificationToken.deleteMany({
-      where: { email: cleanEmail, type: "EMAIL_VERIFICATION" },
+      where: {
+        OR: [
+          { email: cleanEmail, type: "EMAIL_VERIFICATION" },
+          { phone: targetPhone, type: "EMAIL_VERIFICATION" },
+        ],
+      },
     });
     await clearOtpAttempts(cleanEmail, "EMAIL_VERIFICATION");
 
-    await prisma.verificationToken.create({
+    const tokenRow = await prisma.verificationToken.create({
       data: {
         email: cleanEmail,
+        phone: targetPhone,
+        channel: prefChannel === "SMS" ? "SMS" : "WHATSAPP",
         token: boundHash,
         type: "EMAIL_VERIFICATION",
         expires,
@@ -844,43 +982,73 @@ export async function sendInvitationGuardianOtp(params: {
       }),
     ]);
 
-    const studentDisplayName = escapeHtml(
+    const rawStudentName =
       student.PreferredName ||
-        `${student.FirstName || ""} ${student.LastName || ""}`.trim() ||
-        student.AdmissionNo
-    );
+      `${student.FirstName || ""} ${student.LastName || ""}`.trim() ||
+      student.AdmissionNo;
+    const studentDisplayName = escapeHtml(rawStudentName);
 
-    const emailRes = await sendEmail({
-      to: cleanEmail,
-      subject: `Word of Faith Schools — Verification Code for ${student.AdmissionNo}`,
-      html: `
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 540px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; background: #ffffff;">
-          <div style="background: #0A2540; color: #ffffff; padding: 20px 24px; border-bottom: 4px solid #16a34a;">
-            <h2 style="margin: 0; font-size: 19px; color: #ffffff;">Word of Faith Schools</h2>
-            <p style="margin: 4px 0 0; font-size: 13px; color: #86efac;">Student Account Claim Verification</p>
-          </div>
-          <div style="padding: 24px; color: #1f2937; line-height: 1.6;">
-            <p style="margin-top: 0;">You are claiming the student portal account for:</p>
-            <p style="margin: 0 0 12px 0;"><strong>${studentDisplayName}</strong> &middot; Permanent ID: <code>${escapeHtml(student.AdmissionNo)}</code></p>
-            <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 18px; text-align: center; margin: 20px 0;">
-              <h1 style="letter-spacing: 8px; color: #14532D; margin: 8px 0; font-size: 32px; font-family: monospace;">${otp}</h1>
-              <span style="font-size: 12px; color: #64748b;">Valid for 15 minutes. Single-use only.</span>
-            </div>
-          </div>
-        </div>
-      `,
+    const smsWaText = buildOtpSmsAndWhatsAppMessage({
+      purpose: "REGISTRATION_CLAIM",
+      otpCode: otp,
+      studentName: rawStudentName,
+      admissionNo: student.AdmissionNo,
     });
 
-    if (!emailRes.success) {
+    const fallbackHtml = `
+      <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 540px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; background: #ffffff;">
+        <div style="background: #0A2540; color: #ffffff; padding: 20px 24px; border-bottom: 4px solid #16a34a;">
+          <h2 style="margin: 0; font-size: 19px; color: #ffffff;">Word of Faith Schools</h2>
+          <p style="margin: 4px 0 0; font-size: 13px; color: #86efac;">Student Account Claim Verification</p>
+        </div>
+        <div style="padding: 24px; color: #1f2937; line-height: 1.6;">
+          <p style="margin-top: 0;">You are claiming the student portal account for:</p>
+          <p style="margin: 0 0 12px 0;"><strong>${studentDisplayName}</strong> &middot; Permanent ID: <code>${escapeHtml(student.AdmissionNo)}</code></p>
+          <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 18px; text-align: center; margin: 20px 0;">
+            <h1 style="letter-spacing: 8px; color: #14532D; margin: 8px 0; font-size: 32px; font-family: monospace;">${otp}</h1>
+            <span style="font-size: 12px; color: #64748b;">Valid for 15 minutes. Single-use only.</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const otpRes = await dispatchOtpViaWhatsAppOrSms({
+      phone: targetPhone,
+      otpCode: otp,
+      message: smsWaText,
+      preferredChannel: prefChannel,
+      templateKey: "GUARDIAN_CLAIM_OTP",
+      subject: `Word of Faith Schools — Verification Code for ${student.AdmissionNo}`,
+      fallbackEmail: cleanEmail,
+      fallbackHtml,
+      metadata: { claimId: claim.id, admissionNo: student.AdmissionNo },
+    });
+
+    if (!otpRes.success) {
+      await prisma.verificationToken.delete({ where: { id: tokenRow.id } }).catch(() => {});
       return {
         success: false,
-        error: "Unable to send verification code to that email address right now. Please verify the address or try again.",
+        error:
+          "Unable to send your 6-digit verification OTP via WhatsApp or SMS right now. Please confirm your phone number is valid or request Manual Verification.",
       };
     }
 
+    if (otpRes.deliveredChannel && otpRes.deliveredChannel !== tokenRow.channel) {
+      await prisma.verificationToken
+        .update({ where: { id: tokenRow.id }, data: { channel: otpRes.deliveredChannel } })
+        .catch(() => {});
+    }
+
+    const maskedPhone = maskMessagingPhone(targetPhone) || targetPhone;
+    const maskedEmail = maskEmailAddress(cleanEmail) || cleanEmail;
+    const channelUsed = otpRes.deliveredChannel || "WHATSAPP";
+    const destination = channelUsed === "EMAIL" ? maskedEmail : maskedPhone;
+
     return {
       success: true,
-      message: `A 6-digit verification code has been sent to ${cleanEmail}.`,
+      deliveredChannel: channelUsed,
+      maskedDestination: destination,
+      message: `A 6-digit verification code has been sent via ${channelUsed} to ${destination}.`,
     };
   } catch (error: any) {
     console.error("sendInvitationGuardianOtp error:", error);
@@ -923,13 +1091,14 @@ export async function completeInvitationClaim(params: {
 
     const { claim, student } = resolved;
 
+    const phoneCandidates = buildPhoneLookupCandidates(params.phone);
     const tokenRecord = await prisma.verificationToken.findFirst({
       where: {
-        email: {
-          equals: cleanEmail,
-          mode: "insensitive",
-        },
         type: "EMAIL_VERIFICATION",
+        OR: [
+          { email: { equals: cleanEmail, mode: "insensitive" } },
+          ...(phoneCandidates.length > 0 ? [{ phone: { in: phoneCandidates } }] : []),
+        ],
       },
       orderBy: { createdAt: "desc" },
     });
@@ -1012,6 +1181,7 @@ export async function completeInvitationClaim(params: {
       [student.FirstName, student.MiddleName, student.LastName].filter(Boolean).join(" ") ||
       student.AdmissionNo;
     const finalPhone = cleanPhone || student.ParentContact || "08000000000";
+    const normalizedUserPhone = normalizeMessagingPhone(finalPhone) || null;
 
     await prisma.$transaction(async (tx) => {
       // Double-check inside transaction that the invitation was not concurrently redeemed
@@ -1029,6 +1199,7 @@ export async function completeInvitationClaim(params: {
           where: { UserID: userId },
           data: {
             Email: cleanEmail,
+            ...(normalizedUserPhone ? { Phone: normalizedUserPhone } : {}),
             PasswordHash: hashedPassword,
             IsActive: true,
           },
@@ -1037,6 +1208,7 @@ export async function completeInvitationClaim(params: {
         const createdUser = await tx.user.create({
           data: {
             Email: cleanEmail,
+            Phone: normalizedUserPhone,
             PasswordHash: hashedPassword,
             RoleID: studentRole.RoleID,
             IsActive: true,
@@ -1128,7 +1300,7 @@ export async function completeInvitationClaim(params: {
       subject: `Portal Account Activated — ${student.AdmissionNo}`,
       message: `Welcome to Word of Faith Schools! Your student portal account has been claimed and activated. Your permanent WOFS Student ID is ${student.AdmissionNo}. You may sign in using either ${cleanEmail} or ${student.AdmissionNo}.`,
       senderName: "Portal Registration Desk",
-      channels: ["EMAIL"],
+      channels: ["WHATSAPP", "SMS", "EMAIL"],
     }).catch(() => null);
 
     return {

@@ -2803,10 +2803,11 @@ export async function publishClassBroadsheetAction(
             FirstName: true,
             LastName: true,
             ParentEmail: true,
-            User: { select: { Email: true } },
+            ParentContact: true,
+            User: { select: { Email: true, Phone: true } },
             ParentLinks: {
               include: {
-                Parent: { include: { User: { select: { Email: true } } } },
+                Parent: { select: { Phone: true, User: { select: { Email: true, Phone: true } } } },
               },
             },
           },
@@ -2814,15 +2815,19 @@ export async function publishClassBroadsheetAction(
         await Promise.allSettled(
           contactRows.map((st) => {
             const recipients: string[] = [];
+            const phones: Array<string | null | undefined> = [st.ParentContact, st.User?.Phone];
             if (st.ParentEmail) recipients.push(st.ParentEmail);
             if (st.User?.Email) recipients.push(st.User.Email);
             for (const link of st.ParentLinks || []) {
               if (link.Parent?.User?.Email) recipients.push(link.Parent.User.Email);
+              if (link.Parent?.Phone) phones.push(link.Parent.Phone);
+              if (link.Parent?.User?.Phone) phones.push(link.Parent.User.Phone);
             }
             const displayName =
               st.PreferredName || [st.FirstName, st.LastName].filter(Boolean).join(" ") || "Student";
             return sendResultPublishedNotification({
               recipients,
+              phones,
               studentName: displayName,
               admissionNo: st.AdmissionNo,
               className: bsRes.classData.ClassName,
