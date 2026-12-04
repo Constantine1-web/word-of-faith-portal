@@ -32,3 +32,9 @@ frontend/.vite/
 *.log
 .DS_Store
 Thumbs.db
+
+# Vercel local project linkage
+.vercel
+
+.vercel
+.env*

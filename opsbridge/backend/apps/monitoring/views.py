@@ -1,7 +1,10 @@
+import hmac
 from datetime import timedelta
+from django.conf import settings as django_settings
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status, viewsets
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from apps.accounts.permissions import IsEngineerOrAbove, IsManagerOrAdmin, IsSystemAdmin
@@ -9,6 +12,7 @@ from apps.audit.services import get_setting, log_audit
 from apps.incidents.models import Incident
 from apps.incidents.serializers import IncidentSerializer
 from apps.inventory.models import NetworkDevice
+from apps.ticketing.services import SLAEngine
 from .models import MonitoringAllowlist, MonitoringCheck, SimulationDeviceState
 from .serializers import (
     MonitoringAllowlistSerializer,
@@ -203,3 +207,29 @@ class SimulationResetView(APIView):
     def post(self, request):
         res = MonitoringService.reset_simulation_lab(actor=request.user, request=request)
         return Response(res)
+
+
+class CronMonitoringTickView(APIView):
+    """Scheduled monitoring & SLA evaluation webhook secured via CRON_SECRET."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def _run_tick(self, request):
+        expected = getattr(django_settings, "CRON_SECRET", "")
+        auth_header = request.headers.get("Authorization", "")
+        if not expected or not auth_header.startswith("Bearer "):
+            return Response({"detail": "Unauthorized"}, status=status.HTTP_401_UNAUTHORIZED)
+        provided = auth_header[7:]
+        if not hmac.compare_digest(provided, expected):
+            return Response({"detail": "Unauthorized"}, status=status.HTTP_401_UNAUTHORIZED)
+
+        checks = MonitoringService.run_cycle(force_all=False)
+        sla_summary = SLAEngine.evaluate_all_sla_deadlines()
+        return Response({"status": "ok", "checks_executed": len(checks), "sla": sla_summary})
+
+    def post(self, request):
+        return self._run_tick(request)
+
+    def get(self, request):
+        return self._run_tick(request)

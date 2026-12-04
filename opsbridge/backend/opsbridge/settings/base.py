@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 from celery.schedules import crontab
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -55,6 +56,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    *(["whitenoise.middleware.WhiteNoiseMiddleware"] if __import__("importlib.util").util.find_spec("whitenoise") else []),
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -85,9 +87,30 @@ TEMPLATES = [
 WSGI_APPLICATION = "opsbridge.wsgi.application"
 ASGI_APPLICATION = "opsbridge.asgi.application"
 
-# Database: PostgreSQL 16 primary, SQLite WAL fallback for local Windows development
+def _database_config_from_url(database_url: str) -> dict:
+    parsed = urlparse(database_url)
+    query = parse_qs(parsed.query)
+    options = {}
+    if "sslmode" in query and query["sslmode"]:
+        options["sslmode"] = query["sslmode"][0]
+    cfg = {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": unquote(parsed.path.lstrip("/")),
+        "USER": unquote(parsed.username or ""),
+        "PASSWORD": unquote(parsed.password or ""),
+        "HOST": parsed.hostname or "",
+        "PORT": str(parsed.port or 5432),
+        "CONN_MAX_AGE": 0 if os.environ.get("VERCEL") else 60,
+    }
+    if options:
+        cfg["OPTIONS"] = options
+    return cfg
+
+
+# Database: PostgreSQL 16 primary (DATABASE_URL or POSTGRES_*), SQLite WAL fallback for local dev
 USE_SQLITE_FALLBACK = _env_bool("USE_SQLITE_FALLBACK", False)
-if USE_SQLITE_FALLBACK or not os.environ.get("POSTGRES_DB"):
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+if USE_SQLITE_FALLBACK:
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
@@ -95,7 +118,9 @@ if USE_SQLITE_FALLBACK or not os.environ.get("POSTGRES_DB"):
             "OPTIONS": {"timeout": 20},
         }
     }
-else:
+elif DATABASE_URL.startswith(("postgres://", "postgresql://")):
+    DATABASES = {"default": _database_config_from_url(DATABASE_URL)}
+elif os.environ.get("POSTGRES_DB"):
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
@@ -105,6 +130,14 @@ else:
             "HOST": os.environ.get("POSTGRES_HOST", "postgres"),
             "PORT": os.environ.get("POSTGRES_PORT", "5432"),
             "CONN_MAX_AGE": 60,
+        }
+    }
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "db.sqlite3",
+            "OPTIONS": {"timeout": 20},
         }
     }
 
@@ -250,7 +283,8 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 
-# Optional External Notification Integrations (Env-only)
+# Optional External Notification Integrations & Cron (Env-only)
+CRON_SECRET = os.environ.get("CRON_SECRET", "").strip()
 SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "").strip()
 SLACK_SIGNING_SECRET = os.environ.get("SLACK_SIGNING_SECRET", "").strip()
 TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
