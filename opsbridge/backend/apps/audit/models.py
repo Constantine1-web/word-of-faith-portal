@@ -1,6 +1,9 @@
+import hashlib
+import json
 import re
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
+from django.utils import timezone
 
 SENSITIVE_KEY_PATTERN = re.compile(
     r"(password|passwd|secret|token|api_key|apikey|auth|credential|private_key)",
@@ -54,7 +57,9 @@ class AuditLog(models.Model):
     metadata = models.JSONField(default=dict, blank=True)
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.CharField(max_length=255, blank=True, default="")
-    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    prev_hash = models.CharField(max_length=64, blank=True, default="0" * 64)
+    entry_hash = models.CharField(max_length=64, blank=True, default="", db_index=True)
 
     objects = AuditLogManager()
 
@@ -65,11 +70,52 @@ class AuditLog(models.Model):
             models.Index(fields=["-created_at"]),
         ]
 
+    @staticmethod
+    def compute_entry_hash(
+        *,
+        prev_hash: str,
+        actor_id: int | None,
+        action: str,
+        resource_type: str,
+        resource_id: str,
+        summary: str,
+        metadata: dict,
+        created_at_iso: str,
+    ) -> str:
+        payload = "|".join(
+            [
+                prev_hash,
+                str(actor_id or ""),
+                action,
+                resource_type,
+                resource_id,
+                summary,
+                json.dumps(metadata or {}, sort_keys=True, separators=(",", ":")),
+                created_at_iso,
+            ]
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
     def save(self, *args, **kwargs):
         if self.pk is not None:
             raise PermissionError("AuditLog records are append-only and cannot be modified.")
         self.metadata = redact_sensitive_data(self.metadata or {})
-        super().save(*args, **kwargs)
+        if not self.created_at:
+            self.created_at = timezone.now()
+        with transaction.atomic():
+            last_entry = AuditLog.objects.order_by("-id").only("entry_hash").first()
+            self.prev_hash = last_entry.entry_hash if (last_entry and last_entry.entry_hash) else ("0" * 64)
+            self.entry_hash = self.compute_entry_hash(
+                prev_hash=self.prev_hash,
+                actor_id=self.actor_id,
+                action=self.action,
+                resource_type=self.resource_type,
+                resource_id=self.resource_id,
+                summary=self.summary,
+                metadata=self.metadata,
+                created_at_iso=self.created_at.isoformat(),
+            )
+            super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
         raise PermissionError("AuditLog records are immutable and cannot be deleted.")

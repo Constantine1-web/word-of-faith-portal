@@ -82,6 +82,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     job_title = models.CharField(max_length=120, blank=True, default="")
     is_active = models.BooleanField(default=True, db_index=True)
     is_staff = models.BooleanField(default=False)
+    mfa_enabled = models.BooleanField(default=False)
+    mfa_secret = models.CharField(max_length=64, blank=True, default="")
     date_joined = models.DateTimeField(default=timezone.now)
 
     USERNAME_FIELD = "email"
@@ -158,6 +160,11 @@ class EngineerProfile(models.Model):
         ON_LEAVE = "ON_LEAVE", "On Leave"
         OFFLINE = "OFFLINE", "Offline"
 
+    class OnCallTier(models.TextChoices):
+        PRIMARY = "PRIMARY", "Primary On-Call"
+        SECONDARY = "SECONDARY", "Secondary Escalation"
+        NONE = "NONE", "Standard Shift"
+
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="engineer_profile")
     specialisation = models.CharField(
         max_length=32,
@@ -173,6 +180,9 @@ class EngineerProfile(models.Model):
     active_workload = models.PositiveIntegerField(default=0)
     max_workload = models.PositiveIntegerField(default=5, validators=[MinValueValidator(1), MaxValueValidator(50)])
     on_call = models.BooleanField(default=False)
+    on_call_tier = models.CharField(max_length=20, choices=OnCallTier.choices, default=OnCallTier.NONE)
+    shift_start = models.TimeField(null=True, blank=True)
+    shift_end = models.TimeField(null=True, blank=True)
     skills = models.ManyToManyField(Skill, through="EngineerSkill", related_name="engineers")
     updated_at = models.DateTimeField(auto_now=True)
 

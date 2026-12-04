@@ -18,6 +18,7 @@ class DeviceMonitoringConfigurationSerializer(serializers.ModelSerializer):
             "method",
             "interval_seconds",
             "tcp_port",
+            "http_path",
             "failure_threshold",
             "recovery_threshold",
             "latency_degraded_ms",
@@ -28,8 +29,8 @@ class DeviceMonitoringConfigurationSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         method = attrs.get("method", getattr(self.instance, "method", None))
         tcp_port = attrs.get("tcp_port", getattr(self.instance, "tcp_port", None))
-        if method == DeviceMonitoringConfiguration.Method.TCP and not tcp_port:
-            raise serializers.ValidationError({"tcp_port": "tcp_port is required when monitoring method is TCP."})
+        if method in (DeviceMonitoringConfiguration.Method.TCP, DeviceMonitoringConfiguration.Method.HTTP) and not tcp_port:
+            raise serializers.ValidationError({"tcp_port": "tcp_port is required when monitoring method is TCP or HTTP."})
         return attrs
 
 
@@ -45,6 +46,7 @@ class NetworkDeviceSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True)
     department_name = serializers.CharField(source="department.name", read_only=True, default=None)
     owner_name = serializers.CharField(source="owner.full_name", read_only=True, default=None)
+    parent_device_name = serializers.CharField(source="parent_device.name", read_only=True, default=None)
     monitoring_config = DeviceMonitoringConfigurationSerializer(required=False)
 
     class Meta:
@@ -62,6 +64,8 @@ class NetworkDeviceSerializer(serializers.ModelSerializer):
             "description",
             "owner",
             "owner_name",
+            "parent_device",
+            "parent_device_name",
             "criticality",
             "expected_availability",
             "status",

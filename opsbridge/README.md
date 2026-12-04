@@ -8,10 +8,10 @@ OpsBridge is a full-stack internal IT Operations and Service Management (ITSM) p
 
 ## Tech Stack
 
-- **Backend:** Python 3.12, Django 5.2, Django REST Framework, Celery 5 + Celery Beat (`django-celery-beat`), Redis 7, Gunicorn
+- **Backend:** Python 3.12, Django 5.2, Django REST Framework, `drf-spectacular` (OpenAPI 3), Django Channels + Daphne (WebSockets), Celery 5 + Celery Beat (`django-celery-beat`), Redis 7, `pyotp` (TOTP MFA)
 - **Database:** PostgreSQL 16 (with cross-compatible SQLite WAL local development fallback)
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS, TanStack Query, Recharts, Lucide Icons, Nginx
-- **Deployment:** Docker & Docker Compose
+- **Deployment & Observability:** Docker & Docker Compose, Prometheus `/metrics`, GitHub Actions CI
 
 ---
 

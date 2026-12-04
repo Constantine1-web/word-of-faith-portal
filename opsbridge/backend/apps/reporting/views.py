@@ -1,6 +1,6 @@
-from django.db.models import Q
-from django.http import HttpResponse
-from rest_framework.permissions import IsAuthenticated
+from django.db.models import Count, Q
+from django.http import HttpResponse, StreamingHttpResponse
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from apps.accounts.models import User, UserRole
@@ -34,11 +34,51 @@ class ReportsCSVExportView(APIView):
         report_type = request.query_params.get("report_type", "tickets")
         start_date = request.query_params.get("start_date")
         end_date = request.query_params.get("end_date")
-        csv_content = ReportingService.export_csv(report_type, start_date, end_date)
-        resp = HttpResponse(csv_content, content_type="text/csv; charset=utf-8")
+        resp = StreamingHttpResponse(
+            ReportingService.stream_csv(report_type, start_date, end_date),
+            content_type="text/csv; charset=utf-8",
+        )
         resp["Content-Disposition"] = f'attachment; filename="opsbridge-{report_type}-report.csv"'
         resp["X-Content-Type-Options"] = "nosniff"
         return resp
+
+
+class PrometheusMetricsView(APIView):
+    """Lightweight Prometheus exposition endpoint for infrastructure & ITSM gauges."""
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        dev_total = NetworkDevice.objects.filter(is_active=True).count()
+        dev_by_status = NetworkDevice.objects.filter(is_active=True).values("status").annotate(c=Count("id"))
+        tkt_open = Ticket.objects.exclude(status__in=[Ticket.Status.RESOLVED, Ticket.Status.CLOSED]).values("priority").annotate(c=Count("id"))
+        inc_active = Incident.objects.filter(status__in=[Incident.Status.OPEN, Incident.Status.RECOVERED]).count()
+        sla_breached = Ticket.objects.filter(Q(response_breached=True) | Q(resolution_breached=True)).count()
+
+        lines = [
+            "# HELP opsbridge_devices_total Total active registered network devices",
+            "# TYPE opsbridge_devices_total gauge",
+            f"opsbridge_devices_total {dev_total}",
+            "# HELP opsbridge_devices_status Active devices by operational status",
+            "# TYPE opsbridge_devices_status gauge",
+        ]
+        for row in dev_by_status:
+            lines.append(f'opsbridge_devices_status{{status="{row["status"]}"}} {row["c"]}')
+        lines.extend([
+            "# HELP opsbridge_open_tickets_priority Open tickets by priority",
+            "# TYPE opsbridge_open_tickets_priority gauge",
+        ])
+        for row in tkt_open:
+            lines.append(f'opsbridge_open_tickets_priority{{priority="{row["priority"]}"}} {row["c"]}')
+        lines.extend([
+            "# HELP opsbridge_active_incidents Active unclosed infrastructure incidents",
+            "# TYPE opsbridge_active_incidents gauge",
+            f"opsbridge_active_incidents {inc_active}",
+            "# HELP opsbridge_sla_breaches_total Total tickets with SLA breach",
+            "# TYPE opsbridge_sla_breaches_total gauge",
+            f"opsbridge_sla_breaches_total {sla_breached}",
+        ])
+        return HttpResponse("\n".join(lines) + "\n", content_type="text/plain; version=0.0.4")
 
 
 class ReportsPDFExportView(APIView):

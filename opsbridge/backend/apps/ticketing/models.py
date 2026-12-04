@@ -138,6 +138,7 @@ class Ticket(models.Model):
     status = models.CharField(max_length=24, choices=Status.choices, default=Status.OPEN, db_index=True)
     source = models.CharField(max_length=24, choices=Source.choices, default=Source.USER_PORTAL)
     assignment_attention_required = models.BooleanField(default=False)
+    escalation_level = models.PositiveSmallIntegerField(default=0)
 
     # SLA tracking fields
     first_response_at = models.DateTimeField(null=True, blank=True)

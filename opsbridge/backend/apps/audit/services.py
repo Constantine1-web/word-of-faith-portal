@@ -117,3 +117,30 @@ def ensure_default_settings() -> None:
             key=key,
             defaults={"value": val, "description": desc},
         )
+
+
+def verify_audit_chain() -> dict:
+    """Verify cryptographic SHA-256 continuity across AuditLog entries."""
+    prev = "0" * 64
+    verified = 0
+    for entry in AuditLog.objects.order_by("id").iterator(chunk_size=500):
+        # Legacy pre-chain rows seeded before hash upgrade may have empty entry_hash
+        if not entry.entry_hash:
+            continue
+        if entry.prev_hash != prev:
+            return {"valid": False, "checked": verified, "broken_at_id": entry.id, "reason": "prev_hash mismatch"}
+        expected = AuditLog.compute_entry_hash(
+            prev_hash=entry.prev_hash,
+            actor_id=entry.actor_id,
+            action=entry.action,
+            resource_type=entry.resource_type,
+            resource_id=entry.resource_id,
+            summary=entry.summary,
+            metadata=entry.metadata,
+            created_at_iso=entry.created_at.isoformat(),
+        )
+        if entry.entry_hash != expected:
+            return {"valid": False, "checked": verified, "broken_at_id": entry.id, "reason": "entry_hash mismatch"}
+        prev = entry.entry_hash
+        verified += 1
+    return {"valid": True, "checked": verified, "head_hash": prev}

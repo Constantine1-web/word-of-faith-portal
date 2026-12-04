@@ -90,6 +90,73 @@ class MeView(APIView):
         return Response({"user": UserSerializer(request.user).data})
 
 
+class MFASetupView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        import pyotp
+
+        user = request.user
+        secret = pyotp.random_base32()
+        user.mfa_secret = secret
+        user.mfa_enabled = False
+        user.save(update_fields=["mfa_secret", "mfa_enabled"])
+        uri = pyotp.TOTP(secret).provisioning_uri(name=user.email, issuer_name="OpsBridge")
+        log_audit(
+            actor=user,
+            action="MFA_SETUP_INITIATED",
+            resource_type="User",
+            resource_id=user.id,
+            summary=f"Initiated TOTP MFA setup for {user.email}",
+            request=request,
+        )
+        return Response({"secret": secret, "provisioning_uri": uri})
+
+
+class MFAConfirmView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        import pyotp
+
+        user = request.user
+        code = (request.data.get("otp_code") or "").strip()
+        if not user.mfa_secret:
+            return Response({"detail": "Run MFA setup first."}, status=status.HTTP_400_BAD_REQUEST)
+        if not pyotp.TOTP(user.mfa_secret).verify(code, valid_window=1):
+            return Response({"detail": "Invalid verification code."}, status=status.HTTP_400_BAD_REQUEST)
+        user.mfa_enabled = True
+        user.save(update_fields=["mfa_enabled"])
+        log_audit(
+            actor=user,
+            action="MFA_ENABLED",
+            resource_type="User",
+            resource_id=user.id,
+            summary=f"Enabled TOTP MFA for {user.email}",
+            request=request,
+        )
+        return Response({"mfa_enabled": True})
+
+
+class MFADisableView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        user = request.user
+        user.mfa_enabled = False
+        user.mfa_secret = ""
+        user.save(update_fields=["mfa_enabled", "mfa_secret"])
+        log_audit(
+            actor=user,
+            action="MFA_DISABLED",
+            resource_type="User",
+            resource_id=user.id,
+            summary=f"Disabled TOTP MFA for {user.email}",
+            request=request,
+        )
+        return Response({"mfa_enabled": False})
+
+
 class RoleListView(generics.ListAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = UserRoleSerializer

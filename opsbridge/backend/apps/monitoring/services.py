@@ -4,13 +4,15 @@ from datetime import timedelta
 from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
+from apps.audit.realtime import broadcast_noc_event
 from apps.audit.services import get_setting, log_audit
 from apps.inventory.models import DeviceMonitoringConfiguration, DeviceStatusHistory, NetworkDevice
 from apps.monitoring.adapters.base import CheckOutcome
+from apps.monitoring.adapters.http_health import HTTPHealthAdapter
 from apps.monitoring.adapters.icmp import ICMPMonitoringAdapter
 from apps.monitoring.adapters.simulation import SimulationMonitoringAdapter
 from apps.monitoring.adapters.tcp import TCPMonitoringAdapter
-from apps.monitoring.models import MonitoringCheck, SimulationDeviceState
+from apps.monitoring.models import MonitoringCheck, MonitoringHourlyRollup, SimulationDeviceState
 
 logger = logging.getLogger("opsbridge.monitoring")
 
@@ -27,6 +29,8 @@ class MonitoringService:
                 return ICMPMonitoringAdapter()
             if cfg.method == DeviceMonitoringConfiguration.Method.TCP:
                 return TCPMonitoringAdapter()
+            if cfg.method == DeviceMonitoringConfiguration.Method.HTTP:
+                return HTTPHealthAdapter()
         return SimulationMonitoringAdapter()
 
     @classmethod
@@ -148,6 +152,19 @@ class MonitoringService:
                     new_status=new_status,
                 )
 
+                cache.delete("opsbridge:dashboard:shared_monitoring")
+                if prev_status != new_status or (incident_result and incident_result.get("action") == "incident_created"):
+                    broadcast_noc_event(
+                        "device_status_changed",
+                        {
+                            "device_id": device.id,
+                            "device_name": device.name,
+                            "previous_status": prev_status,
+                            "new_status": new_status,
+                            "result": check.result,
+                        },
+                    )
+
                 return {
                     "device_id": device.id,
                     "device_name": device.name,
@@ -190,12 +207,48 @@ class MonitoringService:
 
     @staticmethod
     def prune_old_checks() -> int:
+        from zoneinfo import ZoneInfo
+        from django.db.models import Avg, Count, Max, Min, Q
+        from django.db.models.functions import TruncHour
+
         retention_days = int(get_setting("monitoring_retention_days", 30) or 30)
         cutoff = timezone.now() - timedelta(days=retention_days)
-        deleted_count, _ = (
-            MonitoringCheck.objects.filter(checked_at__lt=cutoff, incident_evidence__isnull=True).delete()
-        )
-        return deleted_count
+        with transaction.atomic():
+            # Roll up into MonitoringHourlyRollup before deleting raw rows
+            buckets = (
+                MonitoringCheck.objects.filter(checked_at__lt=cutoff)
+                .annotate(hour=TruncHour("checked_at", tzinfo=ZoneInfo("UTC")))
+                .values("device_id", "hour")
+                .annotate(
+                    total=Count("id"),
+                    succ=Count("id", filter=Q(result=MonitoringCheck.Result.SUCCESS)),
+                    deg=Count("id", filter=Q(result=MonitoringCheck.Result.DEGRADED)),
+                    fail=Count("id", filter=Q(result=MonitoringCheck.Result.FAILURE)),
+                    avg_lat=Avg("latency_ms"),
+                    min_lat=Min("latency_ms"),
+                    max_lat=Max("latency_ms"),
+                )
+            )
+            for b in buckets:
+                if b["hour"] is not None:
+                    MonitoringHourlyRollup.objects.update_or_create(
+                        device_id=b["device_id"],
+                        bucket_hour=b["hour"],
+                        defaults={
+                            "total_checks": b["total"],
+                            "success_count": b["succ"],
+                            "degraded_count": b["deg"],
+                            "failure_count": b["fail"],
+                            "avg_latency_ms": round(b["avg_lat"], 2) if b["avg_lat"] is not None else None,
+                            "min_latency_ms": b["min_lat"],
+                            "max_latency_ms": b["max_lat"],
+                        },
+                    )
+
+            deleted_count, _ = (
+                MonitoringCheck.objects.filter(checked_at__lt=cutoff, incident_evidence__isnull=True).delete()
+            )
+            return deleted_count
 
     @staticmethod
     def reset_simulation_lab(actor=None, request=None) -> dict:
@@ -240,4 +293,6 @@ class MonitoringService:
                 summary="Reset all simulated devices to healthy NORMAL/ONLINE state",
                 request=request,
             )
+            cache.delete("opsbridge:dashboard:shared_monitoring")
+            broadcast_noc_event("simulation_reset", {})
         return {"reset": True}

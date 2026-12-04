@@ -11,6 +11,7 @@ import {
   Cpu,
   FileText,
   FlaskConical,
+  GitBranch,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -29,6 +30,7 @@ import {
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
+import { useNocWebSocket } from "../hooks/useNocWebSocket";
 import type { NotificationItem, PaginatedResponse, RoleCode } from "../types";
 import { StatusBadge } from "./StatusBadge";
 
@@ -44,6 +46,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/tickets", label: "Helpdesk Tickets", icon: Ticket, roles: ["ADMIN", "IT_MANAGER", "ENGINEER", "EMPLOYEE"] },
   { to: "/tickets/new", label: "Submit Ticket", icon: PlusCircle, roles: ["ADMIN", "IT_MANAGER", "ENGINEER", "EMPLOYEE"] },
   { to: "/monitoring", label: "Network Monitoring", icon: Activity, roles: ["ADMIN", "IT_MANAGER", "ENGINEER"] },
+  { to: "/topology", label: "Network Topology", icon: GitBranch, roles: ["ADMIN", "IT_MANAGER", "ENGINEER"] },
   { to: "/devices", label: "Device Inventory", icon: Server, roles: ["ADMIN", "IT_MANAGER", "ENGINEER"] },
   { to: "/incidents", label: "Incident Management", icon: AlertTriangle, roles: ["ADMIN", "IT_MANAGER", "ENGINEER"] },
   { to: "/engineers", label: "Engineer Management", icon: Wrench, roles: ["ADMIN", "IT_MANAGER", "ENGINEER"] },
@@ -70,6 +73,7 @@ export const AppShell: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter((item) => user && item.roles.includes(user.role_code));
+  const wsConnected = useNocWebSocket(!!user);
 
   const notifQuery = useQuery({
     queryKey: ["notifications", "drawer"],
@@ -256,6 +260,17 @@ export const AppShell: React.FC = () => {
 
           {/* Right Controls */}
           <div className="flex items-center gap-2">
+            <div
+              className={`hidden xl:flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold border ${
+                wsConnected
+                  ? "bg-sky-500/15 text-sky-400 border-sky-500/30"
+                  : "bg-slate-500/10 text-textc-muted border-borderc-subtle"
+              }`}
+              title={wsConnected ? "WebSocket live stream connected" : "Background polling fallback"}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${wsConnected ? "bg-sky-400 animate-pulse" : "bg-slate-400"}`} />
+              {wsConnected ? "WS LIVE" : "SYNC"}
+            </div>
             {/* Explicit Mode Indicator */}
             <div
               className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${

@@ -48,6 +48,9 @@ class EngineerProfileSummarySerializer(serializers.ModelSerializer):
             "max_workload",
             "utilization_pct",
             "on_call",
+            "on_call_tier",
+            "shift_start",
+            "shift_end",
             "engineer_skills",
             "updated_at",
         ]
@@ -73,6 +76,7 @@ class UserSerializer(serializers.ModelSerializer):
             "phone",
             "job_title",
             "is_active",
+            "mfa_enabled",
             "date_joined",
             "engineer_profile",
         ]
@@ -159,16 +163,25 @@ class UserCreateUpdateSerializer(serializers.ModelSerializer):
 class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField()
     password = serializers.CharField(write_only=True)
+    otp_code = serializers.CharField(write_only=True, required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
+        import pyotp
+
         email = attrs["email"].strip().lower()
         password = attrs["password"]
+        otp_code = (attrs.get("otp_code") or "").strip()
         user = authenticate(request=self.context.get("request"), username=email, password=password)
         if user is None:
-            # Also check if user exists and is inactive for clearer security behavior without leaking extra info
             raise serializers.ValidationError("Invalid email or password.")
         if not user.is_active:
             raise serializers.ValidationError("This account has been deactivated. Contact an administrator.")
+        if user.mfa_enabled and user.mfa_secret:
+            if not otp_code:
+                raise serializers.ValidationError({"otp_code": "MFA verification code is required."})
+            totp = pyotp.TOTP(user.mfa_secret)
+            if not totp.verify(otp_code, valid_window=1):
+                raise serializers.ValidationError({"otp_code": "Invalid or expired MFA code."})
         attrs["user"] = user
         return attrs
 
@@ -202,6 +215,9 @@ class EngineerDetailSerializer(serializers.ModelSerializer):
             "max_workload",
             "utilization_pct",
             "on_call",
+            "on_call_tier",
+            "shift_start",
+            "shift_end",
             "engineer_skills",
             "skill_updates",
             "updated_at",

@@ -109,6 +109,7 @@ class TicketListSerializer(serializers.ModelSerializer):
             "status",
             "source",
             "assignment_attention_required",
+            "escalation_level",
             "response_due_at",
             "resolution_due_at",
             "response_breached",

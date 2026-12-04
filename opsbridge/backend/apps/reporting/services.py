@@ -50,19 +50,51 @@ class ReportingService:
 
     @staticmethod
     def get_dashboard_overview(user) -> dict:
+        from django.core.cache import cache
+
         now = timezone.now()
         utc = ZoneInfo("UTC")
 
-        # Device stats
-        devices_qs = NetworkDevice.objects.filter(is_active=True)
-        dev_counts = devices_qs.aggregate(
-            total=Count("id"),
-            online=Count("id", filter=Q(status=NetworkDevice.Status.ONLINE)),
-            offline=Count("id", filter=Q(status=NetworkDevice.Status.OFFLINE)),
-            degraded=Count("id", filter=Q(status=NetworkDevice.Status.DEGRADED)),
-            unknown=Count("id", filter=Q(status=NetworkDevice.Status.UNKNOWN)),
-            maintenance=Count("id", filter=Q(status=NetworkDevice.Status.MAINTENANCE)),
-        )
+        # Shared monitoring & device telemetry cached briefly (15s) across concurrent polls
+        shared = cache.get("opsbridge:dashboard:shared_monitoring")
+        if shared is None:
+            devices_qs = NetworkDevice.objects.filter(is_active=True)
+            dev_counts = devices_qs.aggregate(
+                total=Count("id"),
+                online=Count("id", filter=Q(status=NetworkDevice.Status.ONLINE)),
+                offline=Count("id", filter=Q(status=NetworkDevice.Status.OFFLINE)),
+                degraded=Count("id", filter=Q(status=NetworkDevice.Status.DEGRADED)),
+                unknown=Count("id", filter=Q(status=NetworkDevice.Status.UNKNOWN)),
+                maintenance=Count("id", filter=Q(status=NetworkDevice.Status.MAINTENANCE)),
+            )
+            since_24h = now - timedelta(hours=24)
+            checks_hourly = (
+                MonitoringCheck.objects.filter(checked_at__gte=since_24h)
+                .annotate(bucket=TruncHour("checked_at", tzinfo=utc))
+                .values("bucket")
+                .annotate(
+                    total=Count("id"),
+                    healthy=Count("id", filter=Q(result__in=["SUCCESS", "DEGRADED"])),
+                    failed=Count("id", filter=Q(result="FAILURE")),
+                    avg_latency=Avg("latency_ms"),
+                )
+                .order_by("bucket")
+            )
+            availability_trend = [
+                {
+                    "timestamp": row["bucket"].isoformat() if row["bucket"] else "",
+                    "label": row["bucket"].strftime("%H:%M") if row["bucket"] else "",
+                    "availability_pct": round((row["healthy"] / row["total"]) * 100.0, 1) if row["total"] else 100.0,
+                    "failed_checks": row["failed"],
+                    "avg_latency_ms": round(row["avg_latency"], 1) if row["avg_latency"] is not None else 0.0,
+                }
+                for row in checks_hourly
+            ]
+            shared = {"dev_counts": dev_counts, "availability_trend": availability_trend}
+            cache.set("opsbridge:dashboard:shared_monitoring", shared, timeout=15)
+
+        dev_counts = shared["dev_counts"]
+        availability_trend = shared["availability_trend"]
 
         # Ticket queryset scoped by role
         tickets_qs = Ticket.objects.all()
@@ -100,31 +132,6 @@ class ReportingService:
             ),
             resolved_tickets=Count("id", filter=Q(status__in=[Ticket.Status.RESOLVED, Ticket.Status.CLOSED])),
         )
-
-        # Monitoring availability trend (last 24h hourly)
-        since_24h = now - timedelta(hours=24)
-        checks_hourly = (
-            MonitoringCheck.objects.filter(checked_at__gte=since_24h)
-            .annotate(bucket=TruncHour("checked_at", tzinfo=utc))
-            .values("bucket")
-            .annotate(
-                total=Count("id"),
-                healthy=Count("id", filter=Q(result__in=["SUCCESS", "DEGRADED"])),
-                failed=Count("id", filter=Q(result="FAILURE")),
-                avg_latency=Avg("latency_ms"),
-            )
-            .order_by("bucket")
-        )
-        availability_trend = [
-            {
-                "timestamp": row["bucket"].isoformat() if row["bucket"] else "",
-                "label": row["bucket"].strftime("%H:%M") if row["bucket"] else "",
-                "availability_pct": round((row["healthy"] / row["total"]) * 100.0, 1) if row["total"] else 100.0,
-                "failed_checks": row["failed"],
-                "avg_latency_ms": round(row["avg_latency"], 1) if row["avg_latency"] is not None else 0.0,
-            }
-            for row in checks_hourly
-        ]
 
         # Tickets by priority, category, department
         by_priority = list(
@@ -396,53 +403,61 @@ class ReportingService:
         }
 
     @classmethod
-    def export_csv(cls, report_type: str, start_date_str: str | None = None, end_date_str: str | None = None) -> str:
+    def stream_csv(cls, report_type: str, start_date_str: str | None = None, end_date_str: str | None = None):
+        """Generator yielding CSV rows incrementally for StreamingHttpResponse."""
         start_dt, end_dt = _parse_date_bounds(start_date_str, end_date_str)
-        buf = io.StringIO()
-        writer = csv.writer(buf)
+
+        def encode_row(row_vals):
+            buf = io.StringIO()
+            csv.writer(buf).writerow([sanitize_csv_cell(v) for v in row_vals])
+            return buf.getvalue()
 
         if report_type == "devices":
             summary = cls.get_reports_summary(start_date_str, end_date_str)
-            writer.writerow(["Device", "IP Address", "Category", "Status", "Total Checks", "Failed Checks", "Availability %", "Avg Latency (ms)", "Incidents", "Downtime (min)"])
+            yield encode_row(["Device", "IP Address", "Category", "Status", "Total Checks", "Failed Checks", "Availability %", "Avg Latency (ms)", "Incidents", "Downtime (min)"])
             for row in summary["device_availability"]:
-                writer.writerow([sanitize_csv_cell(v) for v in [
+                yield encode_row([
                     row["name"], row["ip_address"], row["category"], row["current_status"],
                     row["total_checks"], row["failed_checks"], row["availability_pct"],
                     row["avg_latency_ms"] or "", row["incident_count"], row["estimated_downtime_minutes"],
-                ]])
+                ])
         elif report_type == "engineers":
             summary = cls.get_reports_summary(start_date_str, end_date_str)
-            writer.writerow(["Engineer", "Specialisation", "Availability", "Assigned", "Resolved", "Active Workload", "Avg Resolution (min)", "SLA Compliance %"])
+            yield encode_row(["Engineer", "Specialisation", "Availability", "Assigned", "Resolved", "Active Workload", "Avg Resolution (min)", "SLA Compliance %"])
             for row in summary["engineer_performance"]:
-                writer.writerow([sanitize_csv_cell(v) for v in [
+                yield encode_row([
                     row["full_name"], row["specialisation"], row["availability"],
                     row["assigned_count"], row["resolved_count"], row["active_workload"],
                     row["avg_resolution_minutes"], row["sla_compliance_pct"],
-                ]])
+                ])
         elif report_type == "incidents":
-            writer.writerow(["Incident ID", "Device", "IP", "Condition", "Status", "Failure Count", "Ticket Reference", "Detected At", "Recovered At", "Resolved At"])
-            for inc in Incident.objects.select_related("device", "ticket").filter(detected_at__gte=start_dt, detected_at__lte=end_dt):
-                writer.writerow([sanitize_csv_cell(v) for v in [
+            yield encode_row(["Incident ID", "Device", "IP", "Condition", "Status", "Failure Count", "Ticket Reference", "Detected At", "Recovered At", "Resolved At"])
+            qs = Incident.objects.select_related("device", "ticket").filter(detected_at__gte=start_dt, detected_at__lte=end_dt)
+            for inc in qs.iterator(chunk_size=500):
+                yield encode_row([
                     inc.id, inc.device.name, inc.device.ip_address, inc.condition_type, inc.status,
                     inc.failure_count, inc.ticket.reference if inc.ticket else "",
                     inc.detected_at.isoformat(), inc.recovered_at.isoformat() if inc.recovered_at else "",
                     inc.resolved_at.isoformat() if inc.resolved_at else "",
-                ]])
+                ])
         else:
-            writer.writerow(["Reference", "Title", "Category", "Department", "Priority", "Status", "Source", "Assigned Engineer", "Response Breached", "Resolution Breached", "Created At", "Resolved At"])
+            yield encode_row(["Reference", "Title", "Category", "Department", "Priority", "Status", "Source", "Assigned Engineer", "Response Breached", "Resolution Breached", "Created At", "Resolved At"])
             qs = Ticket.objects.select_related("category", "department", "assigned_engineer").filter(
                 created_at__gte=start_dt, created_at__lte=end_dt
             )
-            for t in qs:
-                writer.writerow([sanitize_csv_cell(v) for v in [
+            for t in qs.iterator(chunk_size=500):
+                yield encode_row([
                     t.reference, t.title, t.category.name,
                     t.department.name if t.department else "",
                     t.priority, t.status, t.source,
                     t.assigned_engineer.full_name if t.assigned_engineer else "Unassigned",
                     t.response_breached, t.resolution_breached,
                     t.created_at.isoformat(), t.resolved_at.isoformat() if t.resolved_at else "",
-                ]])
-        return buf.getvalue()
+                ])
+
+    @classmethod
+    def export_csv(cls, report_type: str, start_date_str: str | None = None, end_date_str: str | None = None) -> str:
+        return "".join(cls.stream_csv(report_type, start_date_str, end_date_str))
 
     @classmethod
     def export_pdf(cls, start_date_str: str | None = None, end_date_str: str | None = None) -> bytes:

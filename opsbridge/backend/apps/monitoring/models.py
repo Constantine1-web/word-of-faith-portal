@@ -73,6 +73,7 @@ class MonitoringCheck(models.Model):
         SIMULATED = "SIMULATED", "Simulated"
         ICMP = "ICMP", "ICMP Ping"
         TCP = "TCP", "TCP Port"
+        HTTP = "HTTP", "HTTP Health"
 
     class Environment(models.TextChoices):
         SIMULATION = "SIMULATION", "Simulation"
@@ -100,3 +101,21 @@ class MonitoringCheck(models.Model):
 
     def __str__(self) -> str:
         return f"{self.device.name} [{self.environment}] {self.result} @ {self.checked_at}"
+
+
+class MonitoringHourlyRollup(models.Model):
+    device = models.ForeignKey(NetworkDevice, on_delete=models.CASCADE, related_name="hourly_rollups")
+    bucket_hour = models.DateTimeField(db_index=True)
+    total_checks = models.PositiveIntegerField(default=0)
+    success_count = models.PositiveIntegerField(default=0)
+    degraded_count = models.PositiveIntegerField(default=0)
+    failure_count = models.PositiveIntegerField(default=0)
+    avg_latency_ms = models.FloatField(null=True, blank=True)
+    min_latency_ms = models.FloatField(null=True, blank=True)
+    max_latency_ms = models.FloatField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-bucket_hour"]
+        constraints = [
+            models.UniqueConstraint(fields=["device", "bucket_hour"], name="uniq_device_rollup_hour")
+        ]

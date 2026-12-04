@@ -114,12 +114,12 @@ class Command(BaseCommand):
 
         # Engineer profiles & skills
         eng_configs = [
-            (eng_net, EngineerProfile.Specialisation.NETWORKING, 5, True, [("networking", 5), ("firewall-sec", 4), ("wireless", 4)]),
-            (eng_sys, EngineerProfile.Specialisation.SERVER_ADMIN, 5, True, [("server-admin", 5), ("storage", 5), ("firewall-sec", 3)]),
-            (eng_hw, EngineerProfile.Specialisation.HARDWARE, 5, False, [("hardware-diag", 5), ("printer-maint", 5)]),
-            (eng_app, EngineerProfile.Specialisation.SOFTWARE, 5, False, [("software-support", 5), ("server-admin", 3)]),
+            (eng_net, EngineerProfile.Specialisation.NETWORKING, 5, True, EngineerProfile.OnCallTier.PRIMARY, [("networking", 5), ("firewall-sec", 4), ("wireless", 4)]),
+            (eng_sys, EngineerProfile.Specialisation.SERVER_ADMIN, 5, True, EngineerProfile.OnCallTier.SECONDARY, [("server-admin", 5), ("storage", 5), ("firewall-sec", 3)]),
+            (eng_hw, EngineerProfile.Specialisation.HARDWARE, 5, False, EngineerProfile.OnCallTier.NONE, [("hardware-diag", 5), ("printer-maint", 5)]),
+            (eng_app, EngineerProfile.Specialisation.SOFTWARE, 5, False, EngineerProfile.OnCallTier.NONE, [("software-support", 5), ("server-admin", 3)]),
         ]
-        for u, spec, max_wl, on_call, sk_list in eng_configs:
+        for u, spec, max_wl, on_call, tier, sk_list in eng_configs:
             prof, _ = EngineerProfile.objects.get_or_create(
                 user=u,
                 defaults={
@@ -127,6 +127,7 @@ class Command(BaseCommand):
                     "availability": EngineerProfile.Availability.AVAILABLE,
                     "max_workload": max_wl,
                     "on_call": on_call,
+                    "on_call_tier": tier,
                 },
             )
             for sk_slug, level in sk_list:
@@ -242,6 +243,23 @@ class Command(BaseCommand):
                     "scenario_name": "Floor 2 AP Congestion" if st == NetworkDevice.Status.DEGRADED else "",
                 },
             )
+
+        # Wire hierarchical network topology (Edge Firewall -> Main Router -> Core Switch -> Downstream Devices)
+        topology_links = [
+            ("192.168.10.1", "192.168.10.254"),    # Main Router -> Edge Firewall
+            ("192.168.10.2", "192.168.10.1"),      # Core Switch -> Main Router
+            ("192.168.10.10", "192.168.10.2"),     # Application Server -> Core Switch
+            ("192.168.10.11", "192.168.10.2"),     # File Server -> Core Switch
+            ("192.168.10.20", "192.168.10.2"),     # Office Printer -> Core Switch
+            ("192.168.10.30", "192.168.10.2"),     # Access Point 01 -> Core Switch
+            ("192.168.10.101", "192.168.10.30"),   # Workstation 01 -> Access Point 01
+        ]
+        for child_ip, parent_ip in topology_links:
+            child = devices.get(child_ip)
+            parent = devices.get(parent_ip)
+            if child and parent and child.parent_device_id != parent.id:
+                child.parent_device = parent
+                child.save(update_fields=["parent_device"])
 
         # 9. Historical Monitoring Checks (24h realistic simulation baseline)
         if MonitoringCheck.objects.count() == 0:

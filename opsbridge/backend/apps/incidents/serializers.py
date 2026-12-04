@@ -42,6 +42,7 @@ class IncidentSerializer(serializers.ModelSerializer):
             "status",
             "failure_count",
             "reopen_count",
+            "suppressed_downstream_count",
             "is_flapping",
             "detected_at",
             "recovered_at",

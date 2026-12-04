@@ -27,6 +27,7 @@ export interface User {
   phone: string;
   job_title: string;
   is_active: boolean;
+  mfa_enabled?: boolean;
   date_joined: string;
   engineer_profile?: EngineerProfileSummary | null;
 }

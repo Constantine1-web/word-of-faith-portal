@@ -55,6 +55,13 @@ class NetworkDevice(models.Model):
         blank=True,
         related_name="owned_devices",
     )
+    parent_device = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="downstream_devices",
+    )
     criticality = models.CharField(
         max_length=20,
         choices=Criticality.choices,
@@ -109,6 +116,7 @@ class DeviceMonitoringConfiguration(models.Model):
         SIMULATED = "SIMULATED", "Simulated"
         ICMP = "ICMP", "ICMP Ping"
         TCP = "TCP", "TCP Port Check"
+        HTTP = "HTTP", "HTTP Health Check"
 
     device = models.OneToOneField(
         NetworkDevice,
@@ -125,6 +133,7 @@ class DeviceMonitoringConfiguration(models.Model):
         blank=True,
         validators=[MinValueValidator(1), MaxValueValidator(65535)],
     )
+    http_path = models.CharField(max_length=200, blank=True, default="/health")
     failure_threshold = models.PositiveIntegerField(
         default=3,
         validators=[MinValueValidator(1), MaxValueValidator(20)],
@@ -142,8 +151,8 @@ class DeviceMonitoringConfiguration(models.Model):
 
     def clean(self) -> None:
         super().clean()
-        if self.method == self.Method.TCP and not self.tcp_port:
-            raise ValidationError({"tcp_port": "A valid TCP port (1-65535) is required for TCP monitoring."})
+        if self.method in (self.Method.TCP, self.Method.HTTP) and not self.tcp_port:
+            raise ValidationError({"tcp_port": "A valid port (1-65535) is required for TCP/HTTP monitoring."})
 
     def __str__(self) -> str:
         return f"{self.device.name} config ({self.method})"

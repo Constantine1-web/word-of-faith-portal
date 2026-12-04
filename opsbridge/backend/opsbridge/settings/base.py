@@ -27,6 +27,7 @@ DEBUG = _env_bool("DJANGO_DEBUG", False)
 ALLOWED_HOSTS = _env_list("DJANGO_ALLOWED_HOSTS", ["localhost", "127.0.0.1", "backend"])
 
 INSTALLED_APPS = [
+    "daphne",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -35,8 +36,10 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     # Third-party
     "rest_framework",
+    "drf_spectacular",
     "django_filters",
     "corsheaders",
+    "channels",
     "django_celery_beat",
     # OpsBridge domain apps
     "apps.audit",
@@ -80,6 +83,7 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "opsbridge.wsgi.application"
+ASGI_APPLICATION = "opsbridge.asgi.application"
 
 # Database: PostgreSQL 16 primary, SQLite WAL fallback for local Windows development
 USE_SQLITE_FALLBACK = _env_bool("USE_SQLITE_FALLBACK", False)
@@ -150,6 +154,21 @@ else:
         }
     }
 
+# Channels Layer (Redis in Docker/prod, InMemory fallback in local dev/tests)
+if REDIS_URL:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels_redis.core.RedisChannelLayer",
+            "CONFIG": {"hosts": [REDIS_URL]},
+        }
+    }
+else:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels.layers.InMemoryChannelLayer",
+        }
+    }
+
 # Session & CSRF security
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
@@ -191,7 +210,15 @@ REST_FRAMEWORK = {
         "login": "15/minute",
     },
     "EXCEPTION_HANDLER": "opsbridge.exceptions.custom_exception_handler",
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DATETIME_FORMAT": "%Y-%m-%dT%H:%M:%SZ",
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "OpsBridge ITSM & Network Monitoring API",
+    "DESCRIPTION": "Automated IT Helpdesk Ticketing, SLA Management, Weighted Engineer Allocation, and Network Monitoring API.",
+    "VERSION": "2.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
 }
 
 # Celery
@@ -225,6 +252,7 @@ CELERY_BEAT_SCHEDULE = {
 
 # Optional External Notification Integrations (Env-only)
 SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "").strip()
+SLACK_SIGNING_SECRET = os.environ.get("SLACK_SIGNING_SECRET", "").strip()
 TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
 TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
 TWILIO_WHATSAPP_FROM = os.environ.get("TWILIO_WHATSAPP_FROM", "").strip()

@@ -6,6 +6,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, OperationalError, transaction
 from django.utils import timezone
 from apps.accounts.models import EngineerProfile, User, UserRole
+from apps.audit.realtime import broadcast_noc_event
 from apps.audit.services import get_setting, log_audit
 from apps.inventory.models import NetworkDevice
 from .models import (
@@ -460,6 +461,30 @@ class SLAEngine:
                         related_ticket=ticket,
                     )
 
+            # Tiered P1 unacknowledged escalation (>10 min without first response)
+            if (
+                ticket.priority == Ticket.Priority.P1
+                and ticket.first_response_at is None
+                and ticket.escalation_level == 0
+                and (now - ticket.created_at) >= timedelta(minutes=10)
+            ):
+                ticket.escalation_level = 1
+                changed_fields.append("escalation_level")
+                secondary_oncall = list(
+                    User.objects.filter(
+                        engineer_profile__on_call_tier=EngineerProfile.OnCallTier.SECONDARY,
+                        is_active=True,
+                    )
+                )
+                NotificationService.notify(
+                    event_type="P1_UNACKNOWLEDGED_ESCALATION",
+                    recipients=list({*managers, *secondary_oncall, *recipients}),
+                    title=f"P1 Escalation Tier-1: {ticket.reference}",
+                    message=f"Critical ticket {ticket.reference} remained unacknowledged >10m; escalated to Secondary On-Call & IT Management.",
+                    severity="CRITICAL",
+                    related_ticket=ticket,
+                )
+
             if changed_fields:
                 ticket.save(update_fields=[*changed_fields, "updated_at"])
 
@@ -561,6 +586,8 @@ class TicketLifecycleService:
 
             if auto_assign:
                 AssignmentService.auto_assign_ticket(ticket, actor=requester)
+
+            broadcast_noc_event("ticket_updated", {"ticket_id": ticket.id, "reference": ticket.reference, "status": ticket.status})
 
         return ticket
 

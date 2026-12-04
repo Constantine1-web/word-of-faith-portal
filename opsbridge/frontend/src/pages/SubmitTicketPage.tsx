@@ -33,6 +33,20 @@ export const SubmitTicketPage: React.FC = () => {
     queryFn: () => api.get<Array<{ id: number; name: string; ip_address: string; category_name: string }>>("/devices/options/"),
   });
 
+  const similarQuery = useQuery({
+    queryKey: ["similar-tickets", title, category, affectedDevice],
+    queryFn: () => {
+      const p = new URLSearchParams();
+      if (title.trim().length >= 3) p.set("q", title.trim());
+      if (category) p.set("category", category);
+      if (affectedDevice) p.set("device", affectedDevice);
+      return api.get<{ results: Array<{ id: number; reference: string; title: string; resolution_notes: string }> }>(
+        `/tickets/similar/?${p.toString()}`
+      );
+    },
+    enabled: title.trim().length >= 4 || Boolean(category),
+  });
+
   useEffect(() => {
     if (!category) return;
     api
@@ -100,6 +114,19 @@ export const SubmitTicketPage: React.FC = () => {
             className="w-full px-3 py-2 rounded-lg border"
           />
         </div>
+
+        {similarQuery.data && similarQuery.data.results.length > 0 && (
+          <div className="p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 space-y-1.5">
+            <div className="font-semibold text-emerald-500">Possible Existing Solutions (Knowledge Base)</div>
+            {similarQuery.data.results.map((s) => (
+              <div key={s.id} className="text-[11px] text-textc-secondary">
+                <span className="font-mono text-sky-400 mr-1.5">{s.reference}</span>
+                <span className="font-medium">{s.title}</span>
+                {s.resolution_notes && <span className="text-textc-muted"> — {s.resolution_notes}</span>}
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-1.5">

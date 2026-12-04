@@ -6,7 +6,7 @@ interface AuthContextValue {
   user: User | null;
   systemStatus: SystemStatus | null;
   loading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, otpCode?: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   refreshSystemStatus: () => Promise<void>;
@@ -45,8 +45,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void refreshUser();
   }, [refreshUser]);
 
-  const login = async (email: string, password: string) => {
-    const res = await api.post<{ user: User }>("/auth/login/", { email, password });
+  const login = async (email: string, password: string, otpCode?: string) => {
+    const res = await api.post<{ user: User }>("/auth/login/", {
+      email,
+      password,
+      ...(otpCode ? { otp_code: otpCode } : {}),
+    });
     setUser(res.user);
     await refreshSystemStatus();
   };

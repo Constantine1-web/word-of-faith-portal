@@ -94,6 +94,51 @@ class PriorityPreviewView(APIView):
         return Response({"suggested_priority": priority, "rationale": rationale})
 
 
+class SimilarTicketsView(APIView):
+    """Knowledge-base ticket deflection: surfaces past resolved tickets matching keywords/category/device."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        q = (request.query_params.get("q") or "").strip()
+        category_id = request.query_params.get("category")
+        device_id = request.query_params.get("device")
+
+        qs = Ticket.objects.select_related("category", "affected_device").filter(
+            status__in=[Ticket.Status.RESOLVED, Ticket.Status.CLOSED]
+        )
+        if category_id:
+            qs = qs.filter(category_id=category_id)
+        if device_id:
+            qs = qs.filter(affected_device_id=device_id)
+        if q and len(q) >= 3:
+            words = [w for w in q.split() if len(w) >= 3][:4]
+            if words:
+                cond = Q()
+                for w in words:
+                    cond |= Q(title__icontains=w) | Q(description__icontains=w)
+                qs = qs.filter(cond)
+
+        results = []
+        for t in qs.order_by("-resolved_at")[:5]:
+            last_note = (
+                t.status_history.filter(new_status__in=[Ticket.Status.RESOLVED, Ticket.Status.CLOSED])
+                .values_list("notes", flat=True)
+                .first()
+                or ""
+            )
+            results.append(
+                {
+                    "id": t.id,
+                    "reference": t.reference,
+                    "title": t.title,
+                    "category_name": t.category.name,
+                    "resolution_notes": last_note,
+                    "resolved_at": t.resolved_at,
+                }
+            )
+        return Response({"results": results})
+
+
 class TicketViewSet(viewsets.ModelViewSet):
     filterset_fields = ["status", "priority", "category", "department", "assigned_engineer", "source", "response_breached", "resolution_breached"]
     search_fields = ["reference", "title", "description", "location", "affected_device__name", "affected_device__ip_address"]

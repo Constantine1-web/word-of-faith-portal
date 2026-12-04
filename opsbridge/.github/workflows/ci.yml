@@ -1,0 +1,73 @@
+name: OpsBridge CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: opsbridge_ci
+          POSTGRES_USER: opsbridge
+          POSTGRES_PASSWORD: opsbridge_ci_password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
+      - name: Django checks & migrations check
+        working-directory: backend
+        env:
+          DJANGO_SETTINGS_MODULE: opsbridge.settings.base
+          USE_SQLITE_FALLBACK: "false"
+          POSTGRES_DB: opsbridge_ci
+          POSTGRES_USER: opsbridge
+          POSTGRES_PASSWORD: opsbridge_ci_password
+          POSTGRES_HOST: 127.0.0.1
+          REDIS_URL: redis://127.0.0.1:6379/2
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python manage.py seed_opsbridge
+      - name: Run pytest suite
+        working-directory: backend
+        run: pytest -v
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install & build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build

@@ -5,7 +5,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install PostgreSQL client libs & iputils-ping for optional allowlisted ICMP checks
 RUN apt-get update && apt-get install -y --no-install-recommends \
     iputils-ping \
     libpq5 \
@@ -24,4 +23,4 @@ USER opsbridge
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn opsbridge.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 60 --access-logfile - --error-logfile -"]
+CMD ["sh", "-c", "python manage.py collectstatic --noinput && daphne -b 0.0.0.0 -p 8000 opsbridge.asgi:application"]

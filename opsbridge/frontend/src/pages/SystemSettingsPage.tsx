@@ -8,9 +8,12 @@ import type { PaginatedResponse } from "../types";
 
 export const SystemSettingsPage: React.FC = () => {
   const qc = useQueryClient();
-  const { refreshSystemStatus } = useAuth();
+  const { user, refreshSystemStatus, refreshUser } = useAuth();
   const [newCidr, setNewCidr] = useState("");
   const [newDesc, setNewDesc] = useState("");
+  const [mfaSecret, setMfaSecret] = useState<string | null>(null);
+  const [mfaUri, setMfaUri] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
 
   const settingsQuery = useQuery({
@@ -185,6 +188,91 @@ export const SystemSettingsPage: React.FC = () => {
             <StatusBadge value={settingsQuery.data?.integrations.email_configured ? "ONLINE" : "SIMULATED"} />
           </div>
         </div>
+      </div>
+
+      {/* Security: TOTP MFA & OpenAPI Docs */}
+      <div className="rounded-xl border border-borderc-subtle bg-surface-panel p-5 space-y-3 text-xs">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold">Two-Factor Authentication (TOTP MFA) & API Contract</h2>
+            <p className="text-textc-muted">
+              Protect Admin & Manager accounts with authenticator-app TOTP codes, and inspect the live OpenAPI 3 specification.
+            </p>
+          </div>
+          <a
+            href={`${api.baseUrl}/docs/`}
+            target="_blank"
+            rel="noreferrer"
+            className="px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-400 font-semibold"
+          >
+            OpenAPI Swagger Docs
+          </a>
+        </div>
+
+        <div className="pt-2 border-t border-borderc-subtle flex flex-wrap items-center justify-between gap-3">
+          <div>
+            MFA Status:{" "}
+            <StatusBadge value={user?.mfa_enabled ? "ONLINE" : "UNKNOWN"} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {!user?.mfa_enabled ? (
+              <button
+                onClick={async () => {
+                  const res = await api.post<{ secret: string; provisioning_uri: string }>("/auth/mfa/setup/");
+                  setMfaSecret(res.secret);
+                  setMfaUri(res.provisioning_uri);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-sky-600 text-white font-semibold"
+              >
+                Enable TOTP MFA
+              </button>
+            ) : (
+              <button
+                onClick={async () => {
+                  await api.post("/auth/mfa/disable/");
+                  setMfaSecret(null);
+                  setMfaUri(null);
+                  await refreshUser();
+                  setMsg("TOTP MFA disabled.");
+                }}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold"
+              >
+                Disable MFA
+              </button>
+            )}
+          </div>
+        </div>
+
+        {mfaSecret && (
+          <div className="p-3 rounded-lg border border-sky-500/30 bg-sky-500/5 space-y-2">
+            <div>
+              <strong>Authenticator Secret:</strong> <span className="font-mono">{mfaSecret}</span>
+            </div>
+            {mfaUri && <div className="text-[11px] font-mono text-textc-muted break-all">{mfaUri}</div>}
+            <div className="flex gap-2">
+              <input
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value)}
+                placeholder="Enter 6-digit code to confirm"
+                maxLength={6}
+                className="px-3 py-1.5 rounded-lg border font-mono"
+              />
+              <button
+                onClick={async () => {
+                  await api.post("/auth/mfa/confirm/", { otp_code: mfaCode });
+                  setMfaSecret(null);
+                  setMfaUri(null);
+                  setMfaCode("");
+                  await refreshUser();
+                  setMsg("TOTP MFA enabled and verified.");
+                }}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold"
+              >
+                Verify & Activate
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 from django.db import transaction
 from django.utils import timezone
 from apps.accounts.models import User
+from apps.audit.realtime import broadcast_noc_event
 from .adapters import EmailAdapter, SlackWebhookAdapter, TwilioWhatsAppAdapter
 from .models import Notification, NotificationDeliveryLog
 
@@ -98,6 +99,12 @@ class NotificationService:
 
         if pending_log_ids:
             transaction.on_commit(lambda ids=pending_log_ids: dispatch_external_notifications_task.delay(ids))
+        if created:
+            broadcast_noc_event(
+                "notification_created",
+                {"event_type": event_type, "title": title},
+                user_ids=[n.recipient_id for n in created],
+            )
 
         return created
 

@@ -1,6 +1,7 @@
 from datetime import timedelta
 from django.utils import timezone
 from apps.accounts.models import User, UserRole
+from apps.audit.realtime import broadcast_noc_event
 from apps.audit.services import get_setting, log_audit
 from apps.inventory.models import DeviceMonitoringConfiguration, NetworkDevice
 from apps.monitoring.models import MonitoringCheck
@@ -11,6 +12,20 @@ from .models import Incident, IncidentEvidence
 
 class IncidentService:
     """Correlates monitoring results to deduplicated incidents and automated tickets."""
+
+    @staticmethod
+    def _find_upstream_offline_incident(device: NetworkDevice) -> tuple[NetworkDevice | None, Incident | None]:
+        visited = {device.id}
+        cur = device.parent_device
+        while cur is not None and cur.id not in visited:
+            visited.add(cur.id)
+            if cur.status == NetworkDevice.Status.OFFLINE:
+                parent_inc = Incident.objects.filter(
+                    device=cur, status=Incident.Status.OPEN
+                ).first()
+                return cur, parent_inc
+            cur = cur.parent_device
+        return None, None
 
     @staticmethod
     def _pick_ticket_category(device: NetworkDevice, check: MonitoringCheck) -> TicketCategory:
@@ -112,6 +127,31 @@ class IncidentService:
             if not threshold_met:
                 return {"action": "below_threshold", "consecutive_failures": device.consecutive_failures, "threshold": cfg.failure_threshold}
 
+            # Topology-aware root-cause alert suppression
+            upstream_dev, upstream_inc = cls._find_upstream_offline_incident(device)
+            if upstream_dev is not None:
+                if upstream_inc is not None:
+                    upstream_inc.suppressed_downstream_count += 1
+                    upstream_inc.save(update_fields=["suppressed_downstream_count"])
+                    IncidentEvidence.objects.create(
+                        incident=upstream_inc,
+                        monitoring_check=check,
+                        note=f"Suppressed downstream alert on {device.name} ({device.ip_address}) due to upstream outage on {upstream_dev.name}."[:255],
+                    )
+                log_audit(
+                    actor=None,
+                    action="INCIDENT_SUPPRESSED_UPSTREAM",
+                    resource_type="NetworkDevice",
+                    resource_id=device.id,
+                    summary=f"Suppressed downstream ticket for {device.name}; upstream {upstream_dev.name} is OFFLINE",
+                    metadata={"upstream_device": upstream_dev.name, "upstream_incident_id": upstream_inc.id if upstream_inc else None},
+                )
+                return {
+                    "action": "suppressed_by_upstream",
+                    "upstream_device": upstream_dev.name,
+                    "upstream_incident_id": upstream_inc.id if upstream_inc else None,
+                }
+
             # Create new deduplicated Incident + correlated Ticket
             category = cls._pick_ticket_category(device, check)
             impact = (
@@ -156,6 +196,7 @@ class IncidentService:
                 condition_type=condition,
                 status=Incident.Status.OPEN,
                 failure_count=device.consecutive_failures,
+                last_notified_at=now,
                 detected_at=now,
                 auto_generated=True,
                 summary=f"{device.name} ({device.ip_address}) failed {device.consecutive_failures} consecutive {check.environment} checks.",
@@ -201,6 +242,7 @@ class IncidentService:
                     related_incident=incident,
                 )
 
+            broadcast_noc_event("incident_updated", {"incident_id": incident.id, "status": incident.status, "ticket_ref": ticket.reference})
             return {"action": "incident_created", "incident_id": incident.id, "ticket_ref": ticket.reference}
 
         # Case 2: Successful check -> Recovery evaluation
@@ -241,17 +283,26 @@ class IncidentService:
                     User.objects.filter(role__code__in=[UserRole.Code.IT_MANAGER, UserRole.Code.ADMIN], is_active=True)
                 )
                 recipients = list({*managers, *([ticket.assigned_engineer] if ticket and ticket.assigned_engineer else [])})
-                NotificationService.notify(
-                    event_type="DEVICE_RECOVERED",
-                    recipients=recipients,
-                    title=f"Device Recovered: {device.name}",
-                    message=f"{device.name} ({device.ip_address}) is responding again. Review and resolve {ticket.reference if ticket else 'incident'}.",
-                    severity="SUCCESS",
-                    related_ticket=ticket,
-                    related_device=device,
-                    related_incident=active_incident,
+                in_cooldown = (
+                    active_incident.is_flapping
+                    and active_incident.last_notified_at is not None
+                    and (now - active_incident.last_notified_at) < timedelta(minutes=10)
                 )
+                if not in_cooldown:
+                    active_incident.last_notified_at = now
+                    active_incident.save(update_fields=["last_notified_at"])
+                    NotificationService.notify(
+                        event_type="DEVICE_RECOVERED",
+                        recipients=recipients,
+                        title=f"Device Recovered: {device.name}",
+                        message=f"{device.name} ({device.ip_address}) is responding again. Review and resolve {ticket.reference if ticket else 'incident'}.",
+                        severity="SUCCESS",
+                        related_ticket=ticket,
+                        related_device=device,
+                        related_incident=active_incident,
+                    )
 
+                broadcast_noc_event("incident_updated", {"incident_id": active_incident.id, "status": active_incident.status})
                 return {"action": "incident_recovered", "incident_id": active_incident.id}
 
             # Optional policy: auto-resolve after soak window ONLY if explicitly enabled by admin

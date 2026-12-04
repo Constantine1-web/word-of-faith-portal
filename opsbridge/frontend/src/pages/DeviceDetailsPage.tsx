@@ -25,6 +25,8 @@ export const DeviceDetailsPage: React.FC = () => {
         total_checks: number;
         failure_count: number;
         avg_latency_ms: number | null;
+        p95_latency_ms?: number | null;
+        jitter_ms?: number | null;
         series: Array<{ checked_at: string; latency_ms: number | null; result: string }>;
       }>(`/devices/${id}/uptime/?range=${range}`),
   });
@@ -88,8 +90,11 @@ export const DeviceDetailsPage: React.FC = () => {
           <div className="text-2xl font-bold font-mono text-emerald-500">{uptime?.uptime_pct ?? 100}%</div>
         </div>
         <div className="rounded-xl border border-borderc-subtle bg-surface-panel p-4">
-          <div className="text-[11px] text-textc-muted uppercase">Avg Latency</div>
-          <div className="text-2xl font-bold font-mono">{uptime?.avg_latency_ms ?? "—"} ms</div>
+          <div className="text-[11px] text-textc-muted uppercase">Latency (Avg / P95 / Jitter)</div>
+          <div className="text-lg font-bold font-mono mt-1">
+            {uptime?.avg_latency_ms ?? "—"} / {uptime?.p95_latency_ms ?? "—"} ms
+          </div>
+          <div className="text-[11px] text-textc-muted font-mono">Jitter: {uptime?.jitter_ms ?? "—"} ms</div>
         </div>
         <div className="rounded-xl border border-borderc-subtle bg-surface-panel p-4">
           <div className="text-[11px] text-textc-muted uppercase">Checks / Failures</div>

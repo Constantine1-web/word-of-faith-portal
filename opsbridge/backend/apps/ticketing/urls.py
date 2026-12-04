@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     PriorityPreviewView,
     SLAConfigurationViewSet,
+    SimilarTicketsView,
     TicketAttachmentDownloadView,
     TicketCategoryViewSet,
     TicketViewSet,
@@ -15,6 +16,7 @@ router.register("tickets", TicketViewSet, basename="ticket")
 
 urlpatterns = [
     path("tickets/preview-priority/", PriorityPreviewView.as_view(), name="ticket-preview-priority"),
+    path("tickets/similar/", SimilarTicketsView.as_view(), name="ticket-similar"),
     path(
         "tickets/<int:ticket_id>/attachments/<int:attachment_id>/download/",
         TicketAttachmentDownloadView.as_view(),

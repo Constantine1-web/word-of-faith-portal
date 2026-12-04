@@ -18,6 +18,8 @@ export const LoginPage: React.FC = () => {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [showOtp, setShowOtp] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -26,10 +28,12 @@ export const LoginPage: React.FC = () => {
     setError(null);
     setSubmitting(true);
     try {
-      await login(email, password);
+      await login(email, password, otpCode || undefined);
       navigate("/");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed");
+      const msg = err instanceof Error ? err.message : "Authentication failed";
+      if (msg.toLowerCase().includes("mfa")) setShowOtp(true);
+      setError(msg);
     } finally {
       setSubmitting(false);
     }
@@ -95,6 +99,21 @@ export const LoginPage: React.FC = () => {
               />
             </div>
           </div>
+
+          {showOtp && (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-textc-secondary">TOTP MFA Code (6 digits)</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value)}
+                placeholder="123456"
+                className="w-full px-3 py-2 rounded-lg border text-sm font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+            </div>
+          )}
 
           <button
             type="submit"

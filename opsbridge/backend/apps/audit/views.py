@@ -7,7 +7,7 @@ from rest_framework.views import APIView
 from apps.accounts.permissions import IsManagerOrAdmin, IsSystemAdmin
 from .models import AuditLog, SystemSetting
 from .serializers import AuditLogSerializer, SystemSettingSerializer
-from .services import ensure_default_settings, get_setting, set_setting
+from .services import ensure_default_settings, get_setting, set_setting, verify_audit_chain
 
 
 class HealthCheckView(APIView):
@@ -40,6 +40,13 @@ class AuditLogListView(generics.ListAPIView):
         if end_date:
             qs = qs.filter(created_at__date__lte=end_date)
         return qs
+
+
+class AuditLogChainVerifyView(APIView):
+    permission_classes = [IsManagerOrAdmin]
+
+    def get(self, request):
+        return Response(verify_audit_chain())
 
 
 class SystemSettingsView(APIView):

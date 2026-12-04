@@ -20,6 +20,9 @@ const SubmitTicketPage = lazy(() =>
 const NetworkMonitoringPage = lazy(() =>
   import("./pages/NetworkMonitoringPage").then((m) => ({ default: m.NetworkMonitoringPage }))
 );
+const NetworkTopologyPage = lazy(() =>
+  import("./pages/NetworkTopologyPage").then((m) => ({ default: m.NetworkTopologyPage }))
+);
 const DeviceInventoryPage = lazy(() =>
   import("./pages/DeviceInventoryPage").then((m) => ({ default: m.DeviceInventoryPage }))
 );
@@ -112,6 +115,14 @@ export function App() {
                     element={
                       <ProtectedRoute allowedRoles={["ADMIN", "IT_MANAGER", "ENGINEER"]}>
                         <NetworkMonitoringPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/topology"
+                    element={
+                      <ProtectedRoute allowedRoles={["ADMIN", "IT_MANAGER", "ENGINEER"]}>
+                        <NetworkTopologyPage />
                       </ProtectedRoute>
                     }
                   />

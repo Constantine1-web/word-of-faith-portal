@@ -2,6 +2,7 @@
 
 ## 1. Authentication & Session Security
 - **Password Hashing**: `Argon2PasswordHasher` primary with `PBKDF2PasswordHasher` fallback; minimum 8-character policy enforced.
+- **Optional TOTP MFA**: Users (recommended for Admins & IT Managers) can enroll authenticator-app TOTP codes (`pyotp`) via `/api/v1/auth/mfa/setup/` & `/confirm/`; login requires valid 6-digit OTP when enabled.
 - **Session + CSRF**: Django server-side sessions (`HttpOnly`, `SameSite=Lax`, `Secure` configurable for HTTPS production) paired with CSRF token enforcement (`X-CSRFToken`) over same-origin Vite/Nginx proxies. No JWTs in `localStorage`.
 - **Rate Limiting**: DRF `LoginRateThrottle` (`15/minute` per IP/client) + `AnonRateThrottle` (`120/minute`) + `UserRateThrottle` (`600/minute`).
 
@@ -21,5 +22,6 @@ Every endpoint enforces server-side DRF permission classes (`IsSystemAdmin`, `Is
 - **Secrets Management**: Slack webhooks, Twilio tokens, and SMTP passwords live exclusively in environment variables. `set_setting()` rejects keys matching password/secret/token/api_key patterns.
 - **Outbound Webhook SSRF Guard**: `SlackWebhookAdapter` enforces `https://` and blocks private/loopback/link-local/metadata IP resolutions before sending.
 - **File Upload Hardening**: 5 MB cap, strict extension allowlist (`.png`, `.jpg`, `.jpeg`, `.pdf`, `.txt`, `.log`, `.csv`, `.docx`, `.xlsx`, `.zip`), explicit rejection of `.svg`/`.html`/`.js`/executables, randomized UUID storage filenames, and authenticated downloads with `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: default-src 'none'`.
-- **Immutable AuditLog**: `AuditLog` overrides `save()`/`delete()` and uses a custom `QuerySet`/`Manager` blocking `.update()`, `.delete()`, and `.bulk_update()`, while redacting sensitive metadata keys automatically.
+- **Immutable Hash-Chained AuditLog**: `AuditLog` overrides `save()`/`delete()` and uses a custom `QuerySet`/`Manager` blocking `.update()`, `.delete()`, and `.bulk_update()`, redacts sensitive metadata keys automatically, and links entries via a SHA-256 `prev_hash -> entry_hash` cryptographic chain verifiable via `GET /api/v1/audit-logs/verify-chain/`.
+- **Signed Slack Actions**: Interactive Slack button callbacks (`POST /api/v1/integrations/slack/actions/`) verify HMAC-SHA256 `X-Slack-Signature` and timestamp replay window (`300s`).
 - **CSV Formula Injection Neutralization**: `sanitize_csv_cell()` prefixes values starting with `=`, `+`, `-`, `@`, `\t`, or `\r` with `'`.

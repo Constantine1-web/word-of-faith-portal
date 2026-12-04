@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { ShieldCheck } from "lucide-react";
 import { api } from "../api/client";
 import type { PaginatedResponse } from "../types";
 
@@ -13,6 +14,7 @@ interface AuditRow {
   summary: string;
   metadata: Record<string, unknown>;
   ip_address: string | null;
+  entry_hash?: string;
   created_at: string;
 }
 
@@ -29,13 +31,33 @@ export const AuditLogsPage: React.FC = () => {
     queryFn: () => api.get<PaginatedResponse<AuditRow>>(`/audit-logs/?${params.toString()}`),
   });
 
+  const chainQuery = useQuery({
+    queryKey: ["audit-chain-verify"],
+    queryFn: () => api.get<{ valid: boolean; checked: number; head_hash?: string; reason?: string }>("/audit-logs/verify-chain/"),
+  });
+
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-bold tracking-tight">Immutable Security & Operational Audit Logs</h1>
-        <p className="text-xs text-textc-muted">
-          Append-only ledger capturing administrative, authentication, ticketing, and monitoring events.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight">Immutable Security & Operational Audit Logs</h1>
+          <p className="text-xs text-textc-muted">
+            Append-only SHA-256 hash-chained ledger capturing administrative, auth, ticketing, and monitoring events.
+          </p>
+        </div>
+        <button
+          onClick={() => chainQuery.refetch()}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+            chainQuery.data?.valid
+              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-500"
+              : "border-borderc-subtle bg-surface-panel"
+          }`}
+        >
+          <ShieldCheck className="h-4 w-4" />
+          {chainQuery.data?.valid
+            ? `SHA-256 Chain Verified (${chainQuery.data.checked} entries)`
+            : "Verify Integrity Chain"}
+        </button>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-borderc-subtle bg-surface-panel p-3">
@@ -65,7 +87,7 @@ export const AuditLogsPage: React.FC = () => {
               <th className="p-3">Action</th>
               <th className="p-3">Resource</th>
               <th className="p-3">Summary</th>
-              <th className="p-3">Source IP</th>
+              <th className="p-3">Entry Hash</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-borderc-subtle">
@@ -76,7 +98,9 @@ export const AuditLogsPage: React.FC = () => {
                 <td className="p-3 font-mono text-sky-400">{log.action}</td>
                 <td className="p-3 font-mono">{log.resource_type}:{log.resource_id}</td>
                 <td className="p-3">{log.summary}</td>
-                <td className="p-3 font-mono text-textc-muted">{log.ip_address || "internal"}</td>
+                <td className="p-3 font-mono text-[11px] text-textc-muted">
+                  {log.entry_hash ? `${log.entry_hash.slice(0, 12)}...` : "legacy"}
+                </td>
               </tr>
             ))}
           </tbody>
