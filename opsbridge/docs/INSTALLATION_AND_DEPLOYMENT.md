@@ -55,7 +55,28 @@ By default OpsBridge runs in `SIMULATION` mode. If deploying into an authorized 
 
 ---
 
-## 4. Troubleshooting
+## 4. Vercel Services + Neon Postgres Deployment
+
+OpsBridge supports single-origin deployment on Vercel using **Vercel Services** (`opsbridge/vercel.json`) and **Neon Postgres** (`DATABASE_URL`):
+
+1. Link the `opsbridge/` directory as its own Vercel project (`vercel link --project opsbridge`) and provision Neon Postgres (`vercel integration add neon --billing-plan free_v3`).
+2. Configure production environment variables on Vercel:
+   - `DJANGO_SECRET_KEY` (random 48+ byte secret)
+   - `CRON_SECRET` (random 32+ byte secret for `/api/v1/monitoring/cron/tick/`)
+   - `DJANGO_SETTINGS_MODULE=opsbridge.settings.prod`
+   - `VITE_API_BASE_URL=/api/v1`
+3. Run migrations and optionally seed demo data against Neon (`DATABASE_URL_UNPOOLED`):
+   ```bash
+   python manage.py migrate --noinput
+   python manage.py seed_opsbridge
+   ```
+4. Deploy with `vercel deploy --prod`.
+
+> **Serverless Runtime Notes:** On Vercel Hobby Python WSGI, `CELERY_TASK_ALWAYS_EAGER` defaults to `True` when `CELERY_BROKER_URL` is unset, `monitoring-sla-tick` runs on a `*/15 * * * *` schedule (subject to Vercel Hobby 15-minute jitter), WebSockets (`ws/noc/`) automatically fall back to TanStack Query polling (`SYNC`), and local `MEDIA_ROOT` uploads are ephemeral without external object storage.
+
+---
+
+## 5. Troubleshooting
 - **Windows `tzdata` error**: Ensure `tzdata` is installed in `.venv` (`pip install tzdata`) so `zoneinfo.ZoneInfo` resolves business-hours timezones.
 - **PowerShell script execution policy**: Always use `npm.cmd` and `.\.venv\Scripts\python.exe` instead of `.ps1` wrapper scripts.
 - **CSRF 403 behind reverse proxy**: Ensure `CSRF_TRUSTED_ORIGINS` includes the exact browser origin (e.g. `http://localhost:8080`).

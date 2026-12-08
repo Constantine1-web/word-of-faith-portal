@@ -185,3 +185,36 @@ def test_rollup_prune_kb_deflection_escalation_slack_and_metrics(seeded_env):
     metrics = client.get("/metrics")
     assert metrics.status_code == 200
     assert b"opsbridge_devices_total" in metrics.content
+
+
+@pytest.mark.django_db
+def test_vercel_database_url_and_cron_tick(seeded_env):
+    from opsbridge.settings.base import _database_config_from_url
+
+    parsed = _database_config_from_url(
+        "postgresql://opsuser:p%40ss%231@ep-demo.us-east-1.aws.neon.tech:5433/opsdb?sslmode=require"
+    )
+    assert parsed["ENGINE"] == "django.db.backends.postgresql"
+    assert parsed["USER"] == "opsuser"
+    assert parsed["PASSWORD"] == "p@ss#1"
+    assert parsed["HOST"] == "ep-demo.us-east-1.aws.neon.tech"
+    assert parsed["PORT"] == "5433"
+    assert parsed["NAME"] == "opsdb"
+    assert parsed["OPTIONS"] == {"sslmode": "require"}
+
+    anon = APIClient()
+    with override_settings(CRON_SECRET="cron-secret-123456"):
+        assert anon.post("/api/v1/monitoring/cron/tick/").status_code == 401
+        assert (
+            anon.post("/api/v1/monitoring/cron/tick/", HTTP_AUTHORIZATION="Bearer wrong").status_code
+            == 401
+        )
+        ok = anon.post(
+            "/api/v1/monitoring/cron/tick/",
+            HTTP_AUTHORIZATION="Bearer cron-secret-123456",
+        )
+        assert ok.status_code == 200
+        body = ok.json()
+        assert body["status"] == "ok"
+        assert "checks_executed" in body
+        assert "sla" in body

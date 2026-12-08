@@ -11,7 +11,7 @@ OpsBridge is a full-stack internal IT Operations and Service Management (ITSM) p
 - **Backend:** Python 3.12, Django 5.2, Django REST Framework, `drf-spectacular` (OpenAPI 3), Django Channels + Daphne (WebSockets), Celery 5 + Celery Beat (`django-celery-beat`), Redis 7, `pyotp` (TOTP MFA)
 - **Database:** PostgreSQL 16 (with cross-compatible SQLite WAL local development fallback)
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS, TanStack Query, Recharts, Lucide Icons, Nginx
-- **Deployment & Observability:** Docker & Docker Compose, Prometheus `/metrics`, GitHub Actions CI
+- **Deployment & Observability:** Docker & Docker Compose, Vercel Services + Neon Postgres (`vercel.json`), Prometheus `/metrics`, GitHub Actions CI
 
 ---
 
@@ -41,6 +41,10 @@ docker compose up --build -d
 docker compose exec backend python manage.py seed_opsbridge
 ```
 Open `http://localhost:8080`.
+
+### 4. Vercel + Neon Postgres (Serverless Demo Deployment)
+`vercel.json` defines a Vercel Services configuration combining the React SPA (`frontend`) and Django WSGI backend (`backend`) under one origin, with Neon Postgres (`DATABASE_URL`) and a 15-minute Vercel Schedule (`POST /api/v1/monitoring/cron/tick/` secured by `CRON_SECRET`).
+See [Installation & Deployment](docs/INSTALLATION_AND_DEPLOYMENT.md) for setup details.
 
 ---
 

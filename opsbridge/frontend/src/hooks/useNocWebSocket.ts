@@ -1,12 +1,22 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
+function isWebSocketEnabled(): boolean {
+  const flag = (import.meta.env.VITE_ENABLE_WS || "").trim().toLowerCase();
+  if (flag === "false" || flag === "0") return false;
+  if (flag === "true" || flag === "1") return true;
+  if (typeof window !== "undefined" && window.location.hostname.endsWith(".vercel.app")) {
+    return false;
+  }
+  return true;
+}
+
 export function useNocWebSocket(enabled: boolean) {
   const qc = useQueryClient();
   const [wsConnected, setWsConnected] = useState(false);
 
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !isWebSocketEnabled()) {
       setWsConnected(false);
       return;
     }
@@ -14,7 +24,6 @@ export function useNocWebSocket(enabled: boolean) {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const url = `${proto}//${window.location.host}/ws/noc/`;
     let socket: WebSocket | null = null;
-    let closedByUser = false;
 
     try {
       socket = new WebSocket(url);
@@ -48,8 +57,6 @@ export function useNocWebSocket(enabled: boolean) {
     }
 
     return () => {
-      closedByUser = true;
-      if (socket && !closedByUser) socket.close();
       socket?.close();
     };
   }, [enabled, qc]);
