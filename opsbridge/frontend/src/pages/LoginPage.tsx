@@ -11,6 +11,9 @@ const DEMO_ACCOUNTS = [
   { label: "Employee", email: "alice.employee@opsbridge.local", role: "Submit & Track Tickets" },
 ];
 
+const SHOW_DEMO_ACCOUNTS =
+  (import.meta.env.VITE_SHOW_DEMO_ACCOUNTS || "true").trim().toLowerCase() !== "false";
+
 export const LoginPage: React.FC = () => {
   const { login } = useAuth();
   const { theme, toggleTheme } = useTheme();
@@ -124,28 +127,30 @@ export const LoginPage: React.FC = () => {
           </button>
         </form>
 
-        <div className="rounded-xl border border-borderc-subtle bg-surface-panel p-4 space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-textc-secondary">Development Demo Accounts</span>
-            <span className="font-mono text-[11px] text-amber-500">Pass: OpsBridge@2026!</span>
+        {SHOW_DEMO_ACCOUNTS && (
+          <div className="rounded-xl border border-borderc-subtle bg-surface-panel p-4 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-textc-secondary">Development Demo Accounts</span>
+              <span className="font-mono text-[11px] text-amber-500">Pass: OpsBridge@2026!</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {DEMO_ACCOUNTS.map((acc) => (
+                <button
+                  key={acc.email}
+                  type="button"
+                  onClick={() => {
+                    setEmail(acc.email);
+                    setPassword("OpsBridge@2026!");
+                  }}
+                  className="text-left p-2 rounded-lg border border-borderc-subtle bg-surface-elevated hover:border-sky-500/50 transition-colors"
+                >
+                  <div className="text-xs font-semibold">{acc.label}</div>
+                  <div className="text-[11px] text-textc-muted truncate">{acc.role}</div>
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            {DEMO_ACCOUNTS.map((acc) => (
-              <button
-                key={acc.email}
-                type="button"
-                onClick={() => {
-                  setEmail(acc.email);
-                  setPassword("OpsBridge@2026!");
-                }}
-                className="text-left p-2 rounded-lg border border-borderc-subtle bg-surface-elevated hover:border-sky-500/50 transition-colors"
-              >
-                <div className="text-xs font-semibold">{acc.label}</div>
-                <div className="text-[11px] text-textc-muted truncate">{acc.role}</div>
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

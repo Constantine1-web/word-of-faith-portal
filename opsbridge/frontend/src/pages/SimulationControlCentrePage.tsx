@@ -3,25 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { FlaskConical, Play, RotateCcw, Wifi, WifiOff, Zap } from "lucide-react";
 import { api } from "../api/client";
+import { GuidedOutageTour, type SimDeviceSummary } from "../components/GuidedOutageTour";
 import { StatusBadge } from "../components/StatusBadge";
 import type { IncidentItem } from "../types";
 
-interface SimDevice {
-  id: number;
-  device_id: number;
-  device_name: string;
-  hostname: string;
-  ip_address: string;
-  category_name: string;
-  criticality: string;
-  device_status: string;
-  consecutive_failures: number;
-  consecutive_successes: number;
-  failure_threshold: number;
-  recovery_threshold: number;
-  forced_status: string;
-  scenario_name: string;
-}
+type SimDevice = SimDeviceSummary;
 
 export const SimulationControlCentrePage: React.FC = () => {
   const navigate = useNavigate();
@@ -85,6 +71,28 @@ export const SimulationControlCentrePage: React.FC = () => {
     },
   });
 
+  const restoreWithThresholdMut = useMutation({
+    mutationFn: async ({ deviceId, recoveryThreshold }: { deviceId: number; recoveryThreshold: number }) => {
+      await api.post(`/simulation/devices/${deviceId}/control/`, { action: "restore", run_check_now: true });
+      for (let i = 1; i < recoveryThreshold; i++) {
+        await api.post("/simulation/run-cycle/", { device_id: deviceId });
+      }
+    },
+    onSuccess: (_res, vars) => {
+      setLastOutput(
+        `Device restored to NORMAL and executed ${vars.recoveryThreshold} recovery checks to verify ONLINE recovery.`
+      );
+      refreshAll();
+    },
+  });
+
+  const anyBusy =
+    controlMut.isPending ||
+    mainRouterOutageMut.isPending ||
+    runCycleMut.isPending ||
+    resetMut.isPending ||
+    restoreWithThresholdMut.isPending;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -126,6 +134,20 @@ export const SimulationControlCentrePage: React.FC = () => {
         <div className="rounded-xl border border-sky-500/40 bg-sky-500/10 p-3 text-xs text-sky-400 font-medium">
           {lastOutput}
         </div>
+      )}
+
+      {data && (
+        <GuidedOutageTour
+          devices={data.devices}
+          activeIncidents={data.active_incidents}
+          onTriggerOutage={() => mainRouterOutageMut.mutate()}
+          onRunCycle={() => runCycleMut.mutate()}
+          onRestoreDevice={(deviceId, recoveryThreshold) =>
+            restoreWithThresholdMut.mutate({ deviceId, recoveryThreshold })
+          }
+          onResetLab={() => resetMut.mutate()}
+          busy={anyBusy}
+        />
       )}
 
       {/* Active Incidents Banner */}
