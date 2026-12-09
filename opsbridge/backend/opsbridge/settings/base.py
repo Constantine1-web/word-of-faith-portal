@@ -168,6 +168,24 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+# Storage: use Vercel Blob when credentials are configured, else local filesystem
+_HAS_VERCEL_BLOB = bool(
+    os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip()
+    or (os.environ.get("BLOB_STORE_ID", "").strip() and os.environ.get("VERCEL_OIDC_TOKEN", "").strip())
+)
+STORAGES = {
+    "default": {
+        "BACKEND": (
+            "opsbridge.storage.VercelBlobStorage"
+            if _HAS_VERCEL_BLOB
+            else "django.core.files.storage.FileSystemStorage"
+        ),
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Cache (Redis if REDIS_URL provided, else LocMemCache)

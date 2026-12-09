@@ -3,49 +3,105 @@
 @tailwind utilities;
 
 :root {
-  --bg-base: #f1f5f9;
+  --bg-base: #f3f6fb;
   --bg-panel: #ffffff;
-  --bg-elevated: #f8fafc;
-  --bg-muted: #e2e8f0;
-  --border-subtle: #cbd5e1;
-  --border-strong: #94a3b8;
-  --text-primary: #0f172a;
+  --bg-elevated: #f8fafd;
+  --bg-muted: #e6ecf6;
+  --bg-glass: rgba(255, 255, 255, 0.82);
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.20);
+  --text-primary: #0b1324;
   --text-secondary: #334155;
   --text-muted: #64748b;
-  --chart-grid: #e2e8f0;
+  --chart-grid: rgba(15, 23, 42, 0.08);
   --chart-axis: #64748b;
-  --chart-tooltip-bg: #ffffff;
-  --chart-tooltip-border: #cbd5e1;
+  --chart-tooltip-bg: rgba(255, 255, 255, 0.96);
+  --chart-tooltip-border: rgba(15, 23, 42, 0.14);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+  --ambient-radial: radial-gradient(900px 420px at 14% -8%, rgba(14, 165, 233, 0.09), transparent 60%),
+    radial-gradient(700px 380px at 88% 0%, rgba(99, 102, 241, 0.07), transparent 55%);
 }
 
 html.dark {
-  --bg-base: #070d18;
-  --bg-panel: #0f172a;
-  --bg-elevated: #162033;
-  --bg-muted: #1e293b;
-  --border-subtle: #1e293b;
-  --border-strong: #334155;
+  --bg-base: #060a14;
+  --bg-panel: #0c1424;
+  --bg-elevated: #111c32;
+  --bg-muted: #1a2844;
+  --bg-glass: rgba(11, 18, 34, 0.78);
+  --border-subtle: rgba(148, 163, 184, 0.13);
+  --border-strong: rgba(148, 163, 184, 0.26);
   --text-primary: #f1f5f9;
   --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
-  --chart-grid: #1e293b;
-  --chart-axis: #94a3b8;
-  --chart-tooltip-bg: #0f172a;
-  --chart-tooltip-border: #334155;
+  --text-muted: #8496b0;
+  --chart-grid: rgba(148, 163, 184, 0.10);
+  --chart-axis: #8496b0;
+  --chart-tooltip-bg: rgba(12, 20, 36, 0.95);
+  --chart-tooltip-border: rgba(56, 189, 248, 0.28);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 30px -14px rgba(0, 0, 0, 0.55);
+  --ambient-radial: radial-gradient(960px 460px at 14% -10%, rgba(14, 165, 233, 0.12), transparent 62%),
+    radial-gradient(760px 420px at 90% -5%, rgba(99, 102, 241, 0.10), transparent 58%);
 }
 
 body {
   background-color: var(--bg-base);
+  background-image: var(--ambient-radial);
+  background-attachment: fixed;
   color: var(--text-primary);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
+h1,
+h2,
+h3 {
+  font-family: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+  letter-spacing: -0.015em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Glass & elevated NOC card primitives */
+.noc-glass {
+  background: var(--bg-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.noc-card {
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+  transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.noc-card-interactive:hover {
+  border-color: rgba(56, 189, 248, 0.42);
+  transform: translateY(-1px);
+}
+
+/* Subtle telemetry dot-grid backdrop for topology & hero cards */
+.noc-dot-grid {
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* Refined form controls across all pages */
 input,
 select,
 textarea {
   background-color: var(--bg-panel);
   color: var(--text-primary);
   border-color: var(--border-subtle);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: rgba(56, 189, 248, 0.65);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
 }
 
 input::placeholder,
@@ -56,4 +112,37 @@ textarea::placeholder {
 option {
   background-color: var(--bg-panel);
   color: var(--text-primary);
+}
+
+/* Automatic visual uplift for existing panel cards & tables across all 17+ pages */
+main .rounded-xl.border.border-borderc-subtle.bg-surface-panel {
+  box-shadow: var(--shadow-card);
+}
+
+table thead th {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+table tbody tr {
+  transition: background-color 140ms ease;
+}
+
+/* Crisp custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(56, 189, 248, 0.55);
 }

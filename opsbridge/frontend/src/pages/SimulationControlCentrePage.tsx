@@ -97,7 +97,7 @@ export const SimulationControlCentrePage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
+          <h1 className="font-display text-2xl font-extrabold tracking-tight flex items-center gap-2.5">
             <FlaskConical className="h-5 w-5 text-amber-500" /> Simulation Control Centre
           </h1>
           <p className="text-xs text-textc-muted">
@@ -108,22 +108,22 @@ export const SimulationControlCentrePage: React.FC = () => {
         <div className="flex flex-wrap gap-2 text-xs">
           <button
             onClick={() => mainRouterOutageMut.mutate()}
-            disabled={mainRouterOutageMut.isPending}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold"
+            disabled={anyBusy}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 disabled:opacity-50 text-white font-semibold shadow-noc-glow-rose transition-all"
           >
             <Zap className="h-4 w-4" /> Trigger Main Router Outage Demo
           </button>
           <button
             onClick={() => runCycleMut.mutate()}
-            disabled={runCycleMut.isPending}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold"
+            disabled={anyBusy}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 disabled:opacity-50 text-white font-semibold shadow-noc-glow-sky transition-all"
           >
             <Play className="h-4 w-4" /> Run Monitoring Cycle Now
           </button>
           <button
             onClick={() => resetMut.mutate()}
-            disabled={resetMut.isPending}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-borderc-subtle bg-surface-panel hover:bg-surface-elevated font-semibold"
+            disabled={anyBusy}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-borderc-subtle bg-surface-panel hover:border-sky-500/45 disabled:opacity-50 font-semibold transition-colors"
           >
             <RotateCcw className="h-4 w-4" /> Reset Lab
           </button>

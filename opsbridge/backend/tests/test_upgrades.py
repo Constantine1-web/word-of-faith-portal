@@ -218,3 +218,43 @@ def test_vercel_database_url_and_cron_tick(seeded_env):
         assert body["status"] == "ok"
         assert "checks_executed" in body
         assert "sla" in body
+
+
+def test_vercel_blob_storage_roundtrip(monkeypatch):
+    from unittest.mock import MagicMock
+    from django.core.files.base import ContentFile
+    from opsbridge.storage import VercelBlobStorage
+
+    storage = VercelBlobStorage(
+        token="vercel_blob_rw_abc123store_secretpart",
+        access="private",
+        api_url="https://vercel.com/api/blob",
+    )
+
+    put_resp = MagicMock(status_code=200)
+    put_resp.json.return_value = {
+        "url": "https://abc123store.private.blob.vercel-storage.com/attachments/sample.txt",
+        "pathname": "attachments/sample.txt",
+    }
+    put_mock = MagicMock(return_value=put_resp)
+    monkeypatch.setattr("opsbridge.storage.requests.put", put_mock)
+
+    saved_name = storage._save("attachments/sample.txt", ContentFile(b"hello-opsbridge", name="sample.txt"))
+    assert saved_name == "attachments/sample.txt"
+    put_kwargs = put_mock.call_args.kwargs
+    assert put_kwargs["headers"]["x-vercel-blob-store-id"] == "abc123store"
+    assert put_kwargs["headers"]["x-vercel-blob-access"] == "private"
+    assert put_kwargs["headers"]["x-api-version"] == "13"
+
+    get_resp = MagicMock(status_code=200, content=b"hello-opsbridge")
+    get_mock = MagicMock(return_value=get_resp)
+    monkeypatch.setattr("opsbridge.storage.requests.get", get_mock)
+    opened = storage._open("attachments/sample.txt")
+    assert opened.read() == b"hello-opsbridge"
+    assert "abc123store.private.blob.vercel-storage.com/attachments/sample.txt" in get_mock.call_args.args[0]
+
+    del_resp = MagicMock(status_code=200)
+    post_mock = MagicMock(return_value=del_resp)
+    monkeypatch.setattr("opsbridge.storage.requests.post", post_mock)
+    storage.delete("attachments/sample.txt")
+    assert post_mock.call_args.kwargs["json"]["urls"][0].endswith("/attachments/sample.txt")

@@ -415,7 +415,11 @@ class TicketAttachmentDownloadView(APIView):
             raise PermissionDenied("You do not have permission to download this attachment.")
 
         att = get_object_or_404(TicketAttachment, pk=attachment_id, ticket=ticket)
-        response = FileResponse(att.file.open("rb"), as_attachment=True, filename=att.original_filename)
+        try:
+            file_handle = att.file.open("rb")
+        except FileNotFoundError:
+            return Response({"detail": "Attachment file not found in storage."}, status=status.HTTP_404_NOT_FOUND)
+        response = FileResponse(file_handle, as_attachment=True, filename=att.original_filename)
         response["X-Content-Type-Options"] = "nosniff"
         response["Content-Security-Policy"] = "default-src 'none'"
         return response
